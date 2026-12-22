@@ -1,8 +1,12 @@
-"""Deterministic clinical and regulatory rules engine for Healthiswealth.
+"""Deterministic clinical/regulatory rules engine + advisory monotonic ML scorer.
 
-Strict separation: this module contains zero LLM calls. All gates, tolerances,
-ordered-simplex bounds, safe portions, and citations derive deterministically
-from data/rules_db.json and data/manifest.jsonl.
+Execution order:
+1. Recursive parenthesis-aware ingredient parsing (FSSAI nested compounds).
+2. Mass-conserving ordered-simplex sampling for unquantified ingredients.
+3. Hard clinical/allergy/ban/interaction gates BEFORE any ML scoring.
+4. Regulatory tolerance-band nutrient scoring (0.90x FSSAI floor to 1.20x FDA upper).
+5. Advisory monotonic GBDT risk probability (never overrides hard gates).
+6. Structured citations, explanations, safe portion, and basket accumulation.
 """
 
 from __future__ import annotations
@@ -11,9 +15,20 @@ import re
 from typing import Any, Optional
 
 from engine.data_loader import load_manifest_index, load_rules_db
+from engine.explainer import build_explanations
+from engine.featurizer import (
+    build_feature_vector,
+    compute_vital_hazard_quotient,
+    sample_ordered_simplex,
+)
 from engine.models import (
     AdditiveFlag,
+    AllergenHazardQuotient,
     AnalysisResponse,
+    BasketAnalyzeResponse,
+    BasketItem,
+    BasketNutrientTotal,
+    BasketSwapSuggestion,
     ConfirmedLabel,
     EvidenceCitation,
     HardGate,
@@ -22,55 +37,20 @@ from engine.models import (
     UserProfile,
     Verdict,
 )
+from engine.parser import flatten_ingredients, parse_ingredient_tree
+from engine.scorer_ml import get_trained_scorer
 
 
 def _normalize_tag(value: str) -> str:
     return re.sub(r"[\s\-]+", "_", value.strip().lower())
 
 
-def _split_ingredients(text: str) -> list[str]:
-    """Split an ingredient statement on top-level commas/semicolons."""
-    if not text or not text.strip():
-        return []
-    parts: list[str] = []
-    buf: list[str] = []
-    depth = 0
-    for ch in text:
-        if ch in "([{":
-            depth += 1
-            buf.append(ch)
-        elif ch in ")]}":
-            depth = max(0, depth - 1)
-            buf.append(ch)
-        elif ch in ",;" and depth == 0:
-            item = "".join(buf).strip()
-            if item:
-                parts.append(item)
-            buf = []
-        else:
-            buf.append(ch)
-    tail = "".join(buf).strip()
-    if tail:
-        parts.append(tail)
-    return parts
-
-
 def _contains_term(haystack: str, term: str) -> bool:
-    """Word-boundary case-insensitive search preventing false substrings (til vs lentil, rai vs grain)."""
     escaped = re.escape(term.strip().lower())
     pattern = rf"(?<![a-z0-9]){escaped}(?![a-z0-9])"
     if term.strip().lower() == "egg":
-        # Avoid matching eggplant / brinjal
         pattern = r"(?<![a-z0-9])egg(?!plant)(?![a-z0-9])"
     return re.search(pattern, haystack.lower()) is not None
-
-
-def _extract_percentage(ingredient_item: str) -> Optional[float]:
-    match = re.search(r"(\d+(?:\.\d+)?)\s*%", ingredient_item)
-    if not match:
-        return None
-    val = float(match.group(1))
-    return val if 0 < val <= 100 else None
 
 
 def _resolve_weight(profile: UserProfile, rules: dict[str, Any]) -> tuple[float, bool, Optional[str]]:
@@ -97,64 +77,68 @@ def _has_raas_or_finerenone(medications: list[str], rules: dict[str, Any]) -> li
 
 def _detect_additives(
     ingredients_text: str,
-    ingredient_items: list[str],
     rules: dict[str, Any],
     weight_kg: float,
     serving_size_g: float,
     explicit_ppm: dict[str, float],
-) -> list[AdditiveFlag]:
-    """Identify normalized INS/E codes and compute ADI + ordered-simplex bounds."""
+) -> tuple[list[AdditiveFlag], int, list]:
+    """Identify normalized INS/E codes across nested compounds with simplex bounds."""
+    tree = parse_ingredient_tree(ingredients_text)
+    flat = flatten_ingredients(tree)
+    total_top = len(tree)
+
+    declared_top: dict[int, float] = {}
+    for node in tree:
+        if node.declared_pct is not None:
+            declared_top[node.rank] = node.declared_pct
+
+    simplex_bounds = sample_ordered_simplex(total_top, declared_pcts=declared_top, n_samples=256)
+
     catalog: dict[str, Any] = rules["additives"]
     flags: list[AdditiveFlag] = []
     haystack = ingredients_text.lower()
-    total_items = len(ingredient_items)
 
-    # Normalize user/API explicit ppm map keys (allow E951, INS 951, 951)
     norm_ppm: dict[str, float] = {}
     for k, v in explicit_ppm.items():
         clean_k = re.sub(r"[^a-z0-9]", "", k.lower())
         norm_ppm[clean_k] = float(v)
 
     for ins_code, meta in catalog.items():
-        matched = False
-        for alias in meta["aliases"]:
-            if _contains_term(haystack, alias):
-                matched = True
-                break
+        matched = any(_contains_term(haystack, alias) for alias in meta["aliases"])
         if not matched:
             continue
 
-        # Locate descending rank (1-based) in ingredient list
         rank: Optional[int] = None
+        depth = 0
         explicit_pct: Optional[float] = None
-        for idx, item in enumerate(ingredient_items, start=1):
-            if any(_contains_term(item.lower(), a) for a in meta["aliases"]):
-                rank = idx
-                explicit_pct = _extract_percentage(item)
+        for node in flat:
+            if any(_contains_term(node.raw.lower(), a) for a in meta["aliases"]):
+                rank = node.rank
+                depth = node.depth
+                explicit_pct = node.declared_pct
                 break
 
-        # Ordered-simplex weight interval estimation when % is omitted
+        pct_low: Optional[float] = None
+        pct_med: Optional[float] = None
+        pct_high: Optional[float] = None
         if explicit_pct is not None:
-            pct_low = explicit_pct
-            pct_high = explicit_pct
+            pct_low = pct_med = pct_high = explicit_pct
             simplex_note = f"Declared at {explicit_pct:.2f}% on label."
-        elif rank is not None and total_items > 0:
-            pct_low = 0.0
-            # For k ingredients in descending order, rank i cannot exceed 100 / i %
-            pct_high = round(100.0 / rank, 2)
+        elif rank is not None and 1 <= rank <= len(simplex_bounds):
+            b = simplex_bounds[rank - 1]
+            pct_low, pct_med, pct_high = b.low_pct, b.median_pct, b.high_pct
+            depth_note = f" (nested depth {depth})" if depth > 0 else ""
             simplex_note = (
-                f"Exact %/ppm not printed. Ordered-simplex upper bound from ingredient rank #{rank} "
-                f"of {total_items} is <= {pct_high:.1f}% by weight (true amount is typically far lower for additives)."
+                f"Exact %/ppm not printed. Mass-conserving ordered-simplex interval from top-level rank #{rank}"
+                f"{depth_note} of {total_top}: {pct_low:.1f}%-{pct_high:.1f}% (median {pct_med:.1f}%; "
+                f"typical additive doses are far lower)."
             )
         else:
-            pct_low = None
-            pct_high = None
             simplex_note = "Exact %/ppm not printed and ingredient rank could not be isolated."
 
         adi_per_kg = meta.get("adi_mg_per_kg_bw")
         adi_user_day = round(adi_per_kg * weight_kg, 2) if adi_per_kg is not None else None
 
-        # Check explicit ppm
         ins_key = re.sub(r"[^a-z0-9]", "", ins_code.lower())
         e_key = re.sub(r"[^a-z0-9]", "", meta["e_code"].lower())
         num_key = re.sub(r"\D+", "", ins_code)
@@ -170,7 +154,6 @@ def _detect_additives(
             if adi_user_day and adi_user_day > 0:
                 pct_adi_upper = round((est_mg_upper / adi_user_day) * 100.0, 1)
         elif pct_high is not None:
-            # 1% = 10 mg per g; report pure upper bound transparently without inventing exact dose
             est_mg_upper = round(serving_size_g * (pct_high / 100.0) * 1000.0, 1)
             if adi_user_day and adi_user_day > 0:
                 pct_adi_upper = round((est_mg_upper / adi_user_day) * 100.0, 1)
@@ -184,7 +167,9 @@ def _detect_additives(
                 status=meta["status"],
                 severity=meta["severity"],
                 ingredient_rank=rank,
+                nesting_depth=depth,
                 estimated_weight_pct_low=pct_low,
+                estimated_weight_pct_median=pct_med,
                 estimated_weight_pct_high=pct_high,
                 adi_mg_per_kg_bw=adi_per_kg,
                 adi_mg_per_day_for_user=adi_user_day,
@@ -197,7 +182,7 @@ def _detect_additives(
             )
         )
 
-    return flags
+    return flags, len(flat), simplex_bounds
 
 
 def _evaluate_hard_gates(
@@ -205,38 +190,47 @@ def _evaluate_hard_gates(
     label: ConfirmedLabel,
     additive_flags: list[AdditiveFlag],
     rules: dict[str, Any],
-) -> tuple[list[HardGate], Optional[float]]:
-    """Run all hard contraindications, bans, and clinical interaction gates first."""
+    simplex_bounds: list,
+) -> tuple[list[HardGate], Optional[float], list[AllergenHazardQuotient], bool]:
     gates: list[HardGate] = []
+    hqs: list[AllergenHazardQuotient] = []
     combined_text = f"{label.ingredients_text} {label.allergen_declaration_text}".lower()
     conditions = {_normalize_tag(c) for c in profile.conditions}
+    if profile.pregnant:
+        conditions.add("pregnancy")
     allergies = {_normalize_tag(a) for a in profile.allergies}
 
-    # Normalize allergy input synonyms (e.g., til -> sesame, rai -> mustard, wheat -> gluten)
     allergen_catalog: dict[str, Any] = rules["allergens"]
     expanded_allergies: set[str] = set()
     for user_allergy in allergies:
         if user_allergy in allergen_catalog:
             expanded_allergies.add(user_allergy)
             continue
-        matched_key = None
         for key, meta in allergen_catalog.items():
             if _contains_term(user_allergy.replace("_", " "), key.replace("_", " ")) or any(
                 _contains_term(user_allergy.replace("_", " "), alias) for alias in meta["aliases"]
             ):
-                matched_key = key
+                expanded_allergies.add(key)
                 break
-        if matched_key:
-            expanded_allergies.add(matched_key)
 
-    # 1. IgE Allergens (with Indian regional aliases + FSSAI blind-spot warnings)
+    # 1. IgE Allergens + VITAL 4.0 ED05 Hazard Quotients
     for allergen_key in sorted(expanded_allergies):
-        if allergen_key == "gluten" and "celiac" in conditions:
-            # Handled explicitly by celiac gate below to include ppm & 10-50 mg tracking
-            pass
         meta = allergen_catalog[allergen_key]
         matched_terms = [a for a in meta["aliases"] if _contains_term(combined_text, a)]
         if matched_terms:
+            ed05 = meta.get("vital_4_ed05_mg_protein")
+            top_upper_pct = simplex_bounds[-1].high_pct if simplex_bounds else None
+            est_prot, hq = compute_vital_hazard_quotient(ed05, top_upper_pct, label.serving_size_g)
+            hqs.append(
+                AllergenHazardQuotient(
+                    allergen=meta["label"],
+                    ed05_mg_protein=ed05,
+                    estimated_mg_protein_upper=est_prot,
+                    hazard_quotient=hq,
+                    note="Hard AVOID gate executes regardless of HQ for declared IgE allergens.",
+                    source_ids=list(meta.get("source_ids", [])),
+                )
+            )
             blind_spot_warning = None
             if not meta.get("fssai_mandatory", True):
                 blind_spot_warning = (
@@ -253,9 +247,8 @@ def _evaluate_hard_gates(
                     matched_terms=sorted(set(matched_terms)),
                     reason=(
                         f"Matched declared allergen terms ({', '.join(sorted(set(matched_terms)))}). "
-                        f"VITAL 4.0 ED05 reference dose: "
-                        f"{meta['vital_4_ed05_mg_protein']} mg protein."
-                        if meta.get("vital_4_ed05_mg_protein") is not None
+                        f"VITAL 4.0 ED05 reference dose: {ed05} mg protein."
+                        if ed05 is not None
                         else f"Matched declared allergen terms ({', '.join(sorted(set(matched_terms)))})."
                     ),
                     fssai_blind_spot_warning=blind_spot_warning,
@@ -265,9 +258,7 @@ def _evaluate_hard_gates(
 
     # 2. PKU -> Hard AVOID on Aspartame (INS 951)
     if "pku" in conditions or "phenylketonuria" in conditions:
-        aspartame_terms = [
-            t for t in rules["additives"]["INS 951"]["aliases"] if _contains_term(combined_text, t)
-        ]
+        aspartame_terms = [t for t in rules["additives"]["INS 951"]["aliases"] if _contains_term(combined_text, t)]
         if aspartame_terms:
             gates.append(
                 HardGate(
@@ -284,7 +275,7 @@ def _evaluate_hard_gates(
                 )
             )
 
-    # 3. G6PD Deficiency -> Hard AVOID on Fava beans (Vicia faba)
+    # 3. G6PD Deficiency -> Hard AVOID on Fava beans (Vicia faba / vicine-convicine)
     if "g6pd" in conditions or "g6pd_deficiency" in conditions:
         fava_terms = [t for t in rules["fava_aliases"] if _contains_term(combined_text, t)]
         if fava_terms:
@@ -377,7 +368,27 @@ def _evaluate_hard_gates(
                 )
             )
 
-    # 6. CKD + ACEi/ARB/finerenone -> Hyperkalemia warning on potassium salt additives (INS 508)
+    # 6. Vanaspati / Partially Hydrogenated Vegetable Oil (industrial trans fat risk)
+    vanaspati_terms = [t for t in rules.get("vanaspati_aliases", []) if _contains_term(combined_text, t)]
+    has_vanaspati = bool(vanaspati_terms)
+    if has_vanaspati:
+        high_risk_user = bool(conditions & {"heart_disease", "hypertension", "diabetes", "pregnancy"})
+        gates.append(
+            HardGate(
+                code="VANASPATI_TRANS_FAT",
+                category="trans_fat",
+                severity="avoid" if high_risk_user else "caution",
+                title="Vanaspati / partially hydrogenated oil detected",
+                matched_terms=sorted(set(vanaspati_terms)),
+                reason=(
+                    "Vanaspati / partially hydrogenated vegetable oil is a primary source of industrial "
+                    "trans fats. FSSAI caps industrial TFA at <=2% in fats/oils and WHO advises <1% energy."
+                ),
+                source_ids=["FSSAI-TRANSFAT-2021", "WHO-SFA-TFA-2023"],
+            )
+        )
+
+    # 7. CKD + ACEi/ARB/finerenone -> Hyperkalemia warning on potassium salt additives (INS 508)
     has_ckd = "ckd" in conditions or "chronic_kidney_disease" in conditions
     raas_meds = _has_raas_or_finerenone(profile.medications, rules)
     ins_508 = next((a for a in additive_flags if a.ins_code == "INS 508"), None)
@@ -412,7 +423,6 @@ def _evaluate_hard_gates(
             )
         )
 
-    # CKD inorganic phosphate additive warning (bioavailability ~90-100%)
     if has_ckd:
         phos_adds = [a for a in additive_flags if a.status == "phosphate_additive"]
         if phos_adds:
@@ -432,14 +442,11 @@ def _evaluate_hard_gates(
                 )
             )
 
-    return gates, celiac_exposure_mg
+    return gates, celiac_exposure_mg, hqs, has_vanaspati
 
 
 def _resolve_daily_budgets(profile: UserProfile, rules: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Select the strictest applicable daily budget per nutrient across active conditions."""
-    budgets: dict[str, dict[str, Any]] = {
-        k: dict(v) for k, v in rules["daily_budgets"]["default"].items()
-    }
+    budgets: dict[str, dict[str, Any]] = {k: dict(v) for k, v in rules["daily_budgets"]["default"].items()}
     conditions = {_normalize_tag(c) for c in profile.conditions}
     if profile.pregnant:
         conditions.add("pregnancy")
@@ -450,12 +457,10 @@ def _resolve_daily_budgets(profile: UserProfile, rules: dict[str, Any]) -> dict[
             continue
         for nutrient, spec in cond_rules[cond].items():
             cur = budgets[nutrient]
-            # Stricter rule wins (lower limit for restrictive macros, switch potassium to limit_max in CKD)
-            if spec.get("direction") == "limit_max" or cur.get("direction") == "limit_max" or nutrient != "potassium_mg":
-                if cur.get("direction") == "target_min" and spec.get("direction") == "limit_max":
-                    budgets[nutrient] = dict(spec)
-                elif spec["value"] < cur["value"]:
-                    budgets[nutrient] = dict(spec)
+            if cur.get("direction") == "target_min" and spec.get("direction") == "limit_max":
+                budgets[nutrient] = dict(spec)
+            elif spec["value"] < cur["value"]:
+                budgets[nutrient] = dict(spec)
     return budgets
 
 
@@ -491,10 +496,11 @@ def _evaluate_nutrients(
         direction = b.get("direction", "limit_max")
         source_id = b["source_id"]
 
-        if key == "added_sugar_g" and nut.added_sugar_g is None and nut.total_sugar_g is not None:
-            fallback_prefix = "Using total sugars because added sugar was not listed. "
-        else:
-            fallback_prefix = ""
+        fallback_prefix = (
+            "Using total sugars because added sugar was not listed. "
+            if (key == "added_sugar_g" and nut.added_sugar_g is None and nut.total_sugar_g is not None)
+            else ""
+        )
 
         if per_100g is None:
             flags.append(
@@ -502,10 +508,6 @@ def _evaluate_nutrients(
                     nutrient=key,
                     label=display,
                     status="missing",
-                    per_100g=None,
-                    per_serving_point=None,
-                    per_serving_low=None,
-                    per_serving_high=None,
                     unit=unit,
                     daily_budget=budget_val,
                     direction=direction,
@@ -527,7 +529,6 @@ def _evaluate_nutrients(
             status = "ok"
             tol_note = f"{fallback_prefix}Range applies FSSAI -10% floor to FDA 120% upper band. General adult potassium target."
         else:
-            # Conservative evaluation uses the 1.20x upper tolerance band
             if pct_high >= 40.0 or (key == "trans_fat_g" and high >= 0.5):
                 status = "high"
             elif pct_high >= 20.0 or (key == "trans_fat_g" and high >= 0.2):
@@ -570,9 +571,7 @@ def _compute_safe_portion(
 ) -> Optional[SafePortion]:
     if hard_avoid:
         return None
-
     high_mult = float(rules["label_tolerances"]["restrictive_upper_multiplier"])
-    # Single eating occasion cap = 1/3 of daily budget using conservative 1.20x upper bound
     occasion_share = 0.33
 
     best_grams: Optional[float] = None
@@ -599,7 +598,6 @@ def _compute_safe_portion(
             basis_note="Add missing nutrient values on the label preview for a tighter calculation.",
         )
 
-    # Cap suggestion sensibly at 3 labelled servings for practicality
     capped_grams = round(max(1.0, min(best_grams, label.serving_size_g * 3.0)), 1)
     capped_servings = round(capped_grams / label.serving_size_g, 2)
     return SafePortion(
@@ -619,24 +617,24 @@ def analyze_product(profile: UserProfile, label: ConfirmedLabel) -> AnalysisResp
     manifest = load_manifest_index()
 
     weight_kg, weight_fallback_used, weight_fallback_note = _resolve_weight(profile, rules)
-    ingredient_items = _split_ingredients(label.ingredients_text)
 
-    # Step 1: Detect additives & compute ordered-simplex bounds
-    additive_flags = _detect_additives(
+    # Step 1-2: Nested ingredient parsing, simplex sampling, additive detection
+    additive_flags, parsed_count, simplex_bounds = _detect_additives(
         ingredients_text=label.ingredients_text,
-        ingredient_items=ingredient_items,
         rules=rules,
         weight_kg=weight_kg,
         serving_size_g=label.serving_size_g,
         explicit_ppm=label.explicit_additive_ppm,
     )
 
-    # Step 2: Execute hard contraindications FIRST before numeric scoring
-    hard_gates, celiac_exposure_mg = _evaluate_hard_gates(profile, label, additive_flags, rules)
+    # Step 3: Deterministic hard gates BEFORE ML scoring
+    hard_gates, celiac_exposure_mg, allergen_hqs, has_vanaspati = _evaluate_hard_gates(
+        profile, label, additive_flags, rules, simplex_bounds
+    )
     has_hard_avoid = any(g.severity == "avoid" for g in hard_gates)
     has_hard_caution = any(g.severity == "caution" for g in hard_gates)
 
-    # Step 3: Evaluate nutrients with regulatory tolerance bands
+    # Step 4: Nutrient scoring with tolerance intervals
     budgets = _resolve_daily_budgets(profile, rules)
     nutrient_flags = _evaluate_nutrients(label, budgets, rules)
 
@@ -644,7 +642,14 @@ def analyze_product(profile: UserProfile, label: ConfirmedLabel) -> AnalysisResp
     caution_nutrients = [f for f in nutrient_flags if f.status == "caution"]
     caution_additives = [a for a in additive_flags if a.severity == "caution"]
 
-    # Step 4: Deterministic verdict assignment
+    # Step 5: Advisory monotonic ML scoring (strictly after hard gates)
+    conditions = {_normalize_tag(c) for c in profile.conditions}
+    has_ckd = "ckd" in conditions or "chronic_kidney_disease" in conditions
+    ml_scorer = get_trained_scorer()
+    fv = build_feature_vector(nutrient_flags, additive_flags, has_ckd=has_ckd, has_vanaspati=has_vanaspati)
+    ml_score = ml_scorer.predict_risk(fv)
+    ml_band = "blocked" if has_hard_avoid else ("high" if ml_score >= 0.7 else "moderate" if ml_score >= 0.35 else "low")
+
     verdict: Verdict
     summary_reasons: list[str] = []
 
@@ -673,17 +678,13 @@ def analyze_product(profile: UserProfile, label: ConfirmedLabel) -> AnalysisResp
                 f"{nf.pct_budget_low:.0f}%-{nf.pct_budget_high:.0f}% of your {nf.daily_budget:.0f} {nf.unit} daily budget)."
             )
         for nf in caution_nutrients:
-            summary_reasons.append(
-                f"{nf.label}: {nf.pct_budget_low:.0f}%-{nf.pct_budget_high:.0f}% of daily budget per serving."
-            )
+            summary_reasons.append(f"{nf.label}: {nf.pct_budget_low:.0f}%-{nf.pct_budget_high:.0f}% of daily budget per serving.")
     elif caution_nutrients or caution_additives:
         verdict = "CAUTION_LIMIT"
         if caution_nutrients:
             headline = f"Moderate-high {caution_nutrients[0].label.lower()} per serving"
             for nf in caution_nutrients:
-                summary_reasons.append(
-                    f"{nf.label}: {nf.pct_budget_low:.0f}%-{nf.pct_budget_high:.0f}% of daily budget per serving."
-                )
+                summary_reasons.append(f"{nf.label}: {nf.pct_budget_low:.0f}%-{nf.pct_budget_high:.0f}% of daily budget per serving.")
         else:
             headline = f"Contains {caution_additives[0].name} ({caution_additives[0].ins_code})"
         for add in caution_additives:
@@ -692,8 +693,8 @@ def analyze_product(profile: UserProfile, label: ConfirmedLabel) -> AnalysisResp
         verdict = "OK_IN_MODERATION"
         headline = "No hard contraindications or high macro flags"
         summary_reasons.append(
-            "No active allergy, metabolic, celiac, ban, or medication interaction gates were triggered "
-            "for the confirmed label text."
+            "No active allergy, metabolic, celiac, ban, vanaspati, or medication interaction gates "
+            "were triggered for the confirmed label text."
         )
         missing_count = sum(1 for nf in nutrient_flags if nf.status == "missing")
         if missing_count:
@@ -704,10 +705,9 @@ def analyze_product(profile: UserProfile, label: ConfirmedLabel) -> AnalysisResp
     if weight_fallback_used and weight_fallback_note:
         summary_reasons.append(weight_fallback_note)
 
-    # Step 5: Safe portion (null when hard-blocked)
     safe_portion = _compute_safe_portion(label, nutrient_flags, rules, hard_avoid=has_hard_avoid)
+    explanations = build_explanations(hard_gates, nutrient_flags, additive_flags)
 
-    # Step 6: Link verified citations from manifest.jsonl
     cited_ids: set[str] = {"FSSAI-TOLERANCE-10", "US-FDA-21CFR101-9"}
     if weight_fallback_used:
         cited_ids.add("ICMR-NIN-2020")
@@ -720,25 +720,22 @@ def analyze_product(profile: UserProfile, label: ConfirmedLabel) -> AnalysisResp
     for add in additive_flags:
         cited_ids.update(add.source_ids)
 
-    evidence: list[EvidenceCitation] = []
-    for cid in sorted(cited_ids):
-        rec = manifest.get(cid)
-        if not rec:
-            continue
-        evidence.append(
-            EvidenceCitation(
-                id=rec["id"],
-                title=rec["title"],
-                agency_or_journal=rec["agency_or_journal"],
-                year=rec["year"],
-                jurisdiction=rec["jurisdiction"],
-                url=rec["url"],
-                doi=rec.get("doi"),
-                pmid=rec.get("pmid"),
-                key_thresholds=rec["key_thresholds"],
-                notes=rec["notes"],
-            )
+    evidence = [
+        EvidenceCitation(
+            id=rec["id"],
+            title=rec["title"],
+            agency_or_journal=rec["agency_or_journal"],
+            year=rec["year"],
+            jurisdiction=rec["jurisdiction"],
+            url=rec["url"],
+            doi=rec.get("doi"),
+            pmid=rec.get("pmid"),
+            key_thresholds=rec["key_thresholds"],
+            notes=rec["notes"],
         )
+        for cid in sorted(cited_ids)
+        if (rec := manifest.get(cid)) is not None
+    ]
 
     return AnalysisResponse(
         verdict=verdict,
@@ -751,13 +748,124 @@ def analyze_product(profile: UserProfile, label: ConfirmedLabel) -> AnalysisResp
             "Declared restrictive nutrients are shown as a point value plus a regulatory tolerance range: "
             "FSSAI -10% shelf-life floor (0.90x) to US FDA Class II conservative upper bound (1.20x)."
         ),
+        jurisdiction_tolerance_source="FSSAI Labelling & Display 2020 (-10% floor) + US FDA 21 CFR 101.9 Class II (1.20x upper)",
         hard_gates=hard_gates,
         nutrient_flags=nutrient_flags,
         additive_flags=additive_flags,
+        allergen_hazard_quotients=allergen_hqs,
+        explanations=explanations,
         safe_portion=safe_portion,
         celiac_exposure_mg_per_serving=celiac_exposure_mg,
+        ml_risk_score=ml_score,
+        ml_risk_band=ml_band,
+        ml_model_backend=ml_scorer.backend,
+        parsed_ingredient_count=parsed_count,
         precedence_notes=list(rules["precedence_hierarchy"]),
         evidence=evidence,
+        non_diagnostic_notice=rules["non_diagnostic_notice"],
+        rules_version=rules["schema_version"],
+    )
+
+
+def analyze_basket(profile: UserProfile, items: list[BasketItem]) -> BasketAnalyzeResponse:
+    """Accumulate nutrients and hard gates across multiple packets for daily tracking."""
+    rules = load_rules_db()
+    tol = rules["label_tolerances"]
+    low_mult = float(tol["fssai_lower_multiplier"])
+    high_mult = float(tol["restrictive_upper_multiplier"])
+    budgets = _resolve_daily_budgets(profile, rules)
+
+    all_gates: list[HardGate] = []
+    totals: dict[str, float] = {k: 0.0 for k in ("sodium_mg", "added_sugar_g", "saturated_fat_g", "trans_fat_g", "potassium_mg", "phosphorus_mg")}
+    contributions: dict[str, list[tuple[str, float]]] = {k: [] for k in totals}
+
+    for item in items:
+        scaled_label = item.label.model_copy(update={"serving_size_g": item.grams})
+        res = analyze_product(profile, scaled_label)
+        all_gates.extend(res.hard_gates)
+        for nf in res.nutrient_flags:
+            if nf.per_serving_point is None:
+                continue
+            totals[nf.nutrient] += nf.per_serving_point
+            contributions[nf.nutrient].append((item.label.product_name, nf.per_serving_point))
+
+    meta_labels = {
+        "sodium_mg": ("Sodium", "mg"),
+        "added_sugar_g": ("Added Sugar", "g"),
+        "saturated_fat_g": ("Saturated Fat", "g"),
+        "trans_fat_g": ("Trans Fat", "g"),
+        "potassium_mg": ("Potassium", "mg"),
+        "phosphorus_mg": ("Phosphorus", "mg"),
+    }
+
+    nutrient_totals: list[BasketNutrientTotal] = []
+    swaps: list[BasketSwapSuggestion] = []
+    has_high = False
+    has_caution = False
+
+    for key, (disp, unit) in meta_labels.items():
+        b = budgets[key]
+        budget_val = float(b["value"])
+        direction = b.get("direction", "limit_max")
+        pt = round(totals[key], 2)
+        lo = round(pt * low_mult, 2)
+        hi = round(pt * high_mult, 2)
+        pct_lo = round((lo / budget_val) * 100.0, 1) if budget_val > 0 else 0.0
+        pct_hi = round((hi / budget_val) * 100.0, 1) if budget_val > 0 else 0.0
+
+        if direction == "target_min":
+            status = "ok"
+        elif pct_hi >= 100.0:
+            status = "high"
+            has_high = True
+        elif pct_hi >= 70.0:
+            status = "caution"
+            has_caution = True
+        else:
+            status = "ok"
+
+        nutrient_totals.append(
+            BasketNutrientTotal(
+                nutrient=key,
+                label=disp,
+                unit=unit,
+                total_point=pt,
+                total_low=lo,
+                total_high=hi,
+                daily_budget=budget_val,
+                pct_budget_low=pct_lo,
+                pct_budget_high=pct_hi,
+                status=status,
+                direction=direction,
+            )
+        )
+
+        if status in {"high", "caution"} and contributions[key]:
+            top_name, _ = max(contributions[key], key=lambda x: x[1])
+            swaps.append(
+                BasketSwapSuggestion(
+                    product_name=top_name,
+                    limiting_nutrient=disp,
+                    suggestion=(
+                        f"{top_name} is the largest contributor to {disp.lower()} ({pct_hi:.0f}% upper-bound "
+                        f"cumulative budget). Swap for a lower-{disp.lower()} option or reduce its portion."
+                    ),
+                )
+            )
+
+    if any(g.severity == "avoid" for g in all_gates):
+        overall: Verdict = "AVOID"
+    elif has_high or has_caution or any(g.severity == "caution" for g in all_gates):
+        overall = "CAUTION_LIMIT"
+    else:
+        overall = "OK_IN_MODERATION"
+
+    return BasketAnalyzeResponse(
+        overall_verdict=overall,
+        item_count=len(items),
+        hard_gates=all_gates,
+        nutrient_totals=nutrient_totals,
+        swap_suggestions=swaps,
         non_diagnostic_notice=rules["non_diagnostic_notice"],
         rules_version=rules["schema_version"],
     )

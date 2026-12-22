@@ -1,0 +1,89 @@
+{
+  "products": [
+    {
+      "product_name": "Instant Masala Noodles",
+      "food_category": "meals",
+      "serving_size_g": 70,
+      "ingredients_text": "Refined wheat flour (maida), palm oil, iodized salt, Masala Seasoning [Spices (Turmeric, Cumin, Coriander), Salt, Flavour Enhancer (INS 621), Potassium Chloride (INS 508)], Antioxidant (INS 319)",
+      "allergen_declaration_text": "Contains wheat (gluten)",
+      "nutrition_per_100g": {
+        "energy_kcal": 425,
+        "sodium_mg": 1120,
+        "added_sugar_g": 2.5,
+        "total_sugar_g": 3.0,
+        "saturated_fat_g": 7.8,
+        "trans_fat_g": 0.1,
+        "potassium_mg": 420,
+        "phosphorus_mg": 180,
+        "protein_g": 8.2,
+        "fiber_g": 3.0
+      }
+    },
+    {
+      "product_name": "Til-Sarson Achar",
+      "food_category": "condiments",
+      "serving_size_g": 20,
+      "ingredients_text": "Raw mango, sarson oil, til seeds, salt, red chilli, sodium benzoate (INS 211)",
+      "allergen_declaration_text": "",
+      "nutrition_per_100g": {
+        "energy_kcal": 210,
+        "sodium_mg": 1950,
+        "added_sugar_g": 0,
+        "total_sugar_g": 1.5,
+        "saturated_fat_g": 2.0,
+        "trans_fat_g": 0,
+        "potassium_mg": 220,
+        "phosphorus_mg": 65
+      }
+    },
+    {
+      "product_name": "Khari Puff Biscuit",
+      "food_category": "bakery",
+      "serving_size_g": 30,
+      "ingredients_text": "Maida, vanaspati (partially hydrogenated vegetable oil), salt, sugar",
+      "allergen_declaration_text": "Contains wheat",
+      "nutrition_per_100g": {
+        "energy_kcal": 520,
+        "sodium_mg": 480,
+        "added_sugar_g": 2,
+        "total_sugar_g": 2.5,
+        "saturated_fat_g": 14,
+        "trans_fat_g": 1.6
+      }
+    },
+    {
+      "product_name": "Kaju Katli Sweet Box",
+      "food_category": "confectionery",
+      "serving_size_g": 40,
+      "ingredients_text": "Cashew nuts (kaju) 45%, sugar, silver leaf, erythrosine (INS 127)",
+      "allergen_declaration_text": "Contains tree nuts",
+      "nutrition_per_100g": {
+        "energy_kcal": 480,
+        "sodium_mg": 25,
+        "added_sugar_g": 38,
+        "total_sugar_g": 40,
+        "saturated_fat_g": 6.5,
+        "trans_fat_g": 0
+      }
+    },
+    {
+      "product_name": "Roasted Chana Mix",
+      "food_category": "snacks",
+      "serving_size_g": 30,
+      "ingredients_text": "Roasted chickpeas, olive oil, cumin, black pepper, light salt",
+      "allergen_declaration_text": "",
+      "nutrition_per_100g": {
+        "energy_kcal": 365,
+        "sodium_mg": 190,
+        "added_sugar_g": 0,
+        "total_sugar_g": 3.5,
+        "saturated_fat_g": 1.2,
+        "trans_fat_g": 0,
+        "potassium_mg": 480,
+        "phosphorus_mg": 240,
+        "protein_g": 16,
+        "fiber_g": 9.5
+      }
+    }
+  ]
+}

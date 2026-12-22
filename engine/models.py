@@ -1,4 +1,4 @@
-"""Pydantic models for Healthiswealth API requests and deterministic responses."""
+"""Pydantic models for Healthiswealth API requests and deterministic/ML responses."""
 
 from __future__ import annotations
 
@@ -38,6 +38,7 @@ class ConfirmedLabel(BaseModel):
     product_name: str = "Scanned Food Product"
     brand: Optional[str] = None
     barcode: Optional[str] = None
+    food_category: Optional[str] = None
     serving_size_g: float = Field(default=30.0, gt=0, le=2000)
     ingredients_text: str = ""
     allergen_declaration_text: str = ""
@@ -53,7 +54,7 @@ class AnalyzeRequest(BaseModel):
 
 class HardGate(BaseModel):
     code: str
-    category: Literal["allergen", "metabolic", "celiac", "ban", "interaction"]
+    category: Literal["allergen", "metabolic", "celiac", "ban", "interaction", "trans_fat"]
     severity: Literal["avoid", "caution"]
     title: str
     matched_terms: list[str]
@@ -88,7 +89,9 @@ class AdditiveFlag(BaseModel):
     status: str
     severity: Literal["info", "caution", "avoid"]
     ingredient_rank: Optional[int] = None
+    nesting_depth: int = 0
     estimated_weight_pct_low: Optional[float] = None
+    estimated_weight_pct_median: Optional[float] = None
     estimated_weight_pct_high: Optional[float] = None
     adi_mg_per_kg_bw: Optional[float] = None
     adi_mg_per_day_for_user: Optional[float] = None
@@ -98,6 +101,24 @@ class AdditiveFlag(BaseModel):
     uncertainty_note: str
     note: str
     source_ids: list[str]
+
+
+class AllergenHazardQuotient(BaseModel):
+    allergen: str
+    ed05_mg_protein: Optional[float] = None
+    estimated_mg_protein_upper: Optional[float] = None
+    hazard_quotient: Optional[float] = None
+    note: str
+    source_ids: list[str]
+
+
+class StructuredExplanation(BaseModel):
+    factor: str
+    measured_value: str
+    user_limit: str
+    remaining_budget_pct: Optional[float] = None
+    source_ref: str
+    explanation: str
 
 
 class SafePortion(BaseModel):
@@ -129,11 +150,18 @@ class AnalysisResponse(BaseModel):
     weight_fallback_used: bool
     weight_fallback_note: Optional[str] = None
     tolerance_summary: str
+    jurisdiction_tolerance_source: str
     hard_gates: list[HardGate]
     nutrient_flags: list[NutrientFlag]
     additive_flags: list[AdditiveFlag]
+    allergen_hazard_quotients: list[AllergenHazardQuotient] = Field(default_factory=list)
+    explanations: list[StructuredExplanation] = Field(default_factory=list)
     safe_portion: Optional[SafePortion] = None
     celiac_exposure_mg_per_serving: Optional[float] = None
+    ml_risk_score: Optional[float] = None
+    ml_risk_band: Optional[Literal["low", "moderate", "high", "blocked"]] = None
+    ml_model_backend: Optional[str] = None
+    parsed_ingredient_count: int = 0
     precedence_notes: list[str]
     evidence: list[EvidenceCitation]
     non_diagnostic_notice: str
@@ -145,7 +173,9 @@ class BarcodeLookupResponse(BaseModel):
     barcode: str
     label: Optional[ConfirmedLabel] = None
     message: str
-    data_source: str = "Open Food Facts"
+    data_source: str = "Open Food Facts v3"
+    cache_hit: bool = False
+    fallback_to_ocr: bool = False
 
 
 class OcrExtractResponse(BaseModel):
@@ -153,3 +183,43 @@ class OcrExtractResponse(BaseModel):
     raw_text: str
     label: ConfirmedLabel
     warnings: list[str]
+
+
+class BasketItem(BaseModel):
+    label: ConfirmedLabel
+    grams: float = Field(gt=0, le=5000)
+
+
+class BasketAnalyzeRequest(BaseModel):
+    profile: UserProfile
+    items: list[BasketItem] = Field(min_length=1)
+
+
+class BasketNutrientTotal(BaseModel):
+    nutrient: str
+    label: str
+    unit: str
+    total_point: float
+    total_low: float
+    total_high: float
+    daily_budget: float
+    pct_budget_low: float
+    pct_budget_high: float
+    status: Literal["ok", "caution", "high"]
+    direction: Literal["limit_max", "target_min"] = "limit_max"
+
+
+class BasketSwapSuggestion(BaseModel):
+    product_name: str
+    limiting_nutrient: str
+    suggestion: str
+
+
+class BasketAnalyzeResponse(BaseModel):
+    overall_verdict: Verdict
+    item_count: int
+    hard_gates: list[HardGate]
+    nutrient_totals: list[BasketNutrientTotal]
+    swap_suggestions: list[BasketSwapSuggestion]
+    non_diagnostic_notice: str
+    rules_version: str

@@ -1,15 +1,71 @@
-"""Async Open Food Facts barcode lookup and field normalization."""
+"""Open Food Facts API v3 barcode lookup with SQLite caching and read rate limiting.
+
+Automatically signals fallback_to_ocr=True on misses or network errors so the
+frontend transitions smoothly to back-of-pack photo OCR.
+"""
 
 from __future__ import annotations
 
+import asyncio
+import json
 import re
+import sqlite3
+import time
+from pathlib import Path
 from typing import Any, Optional
 
 import httpx
 
 from engine.models import BarcodeLookupResponse, ConfirmedLabel, NutritionPer100g
 
-OFF_API_BASE = "https://world.openfoodfacts.org/api/v2/product"
+OFF_API_V3_BASE = "https://world.openfoodfacts.org/api/v3/product"
+OFF_CACHE_DB = Path(__file__).resolve().parent.parent / "data" / "cache" / "off_cache.sqlite"
+CACHE_TTL_SECONDS = 86400 * 7
+MIN_READ_INTERVAL_SECONDS = 0.65  # Respect Open Food Facts read rate limits (~90 req/min max)
+
+_last_request_ts = 0.0
+_rate_lock = asyncio.Lock()
+
+
+def _init_cache(db_path: Path = OFF_CACHE_DB) -> None:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS off_products (
+                barcode TEXT PRIMARY KEY,
+                payload_json TEXT NOT NULL,
+                fetched_at REAL NOT NULL
+            )
+            """
+        )
+
+
+def _cache_get(barcode: str, db_path: Path = OFF_CACHE_DB) -> Optional[dict[str, Any]]:
+    _init_cache(db_path)
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT payload_json, fetched_at FROM off_products WHERE barcode = ?",
+            (barcode,),
+        ).fetchone()
+    if not row:
+        return None
+    payload_json, fetched_at = row
+    if time.time() - fetched_at > CACHE_TTL_SECONDS:
+        return None
+    try:
+        return json.loads(payload_json)
+    except ValueError:
+        return None
+
+
+def _cache_set(barcode: str, payload: dict[str, Any], db_path: Path = OFF_CACHE_DB) -> None:
+    _init_cache(db_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO off_products (barcode, payload_json, fetched_at) VALUES (?, ?, ?)",
+            (barcode, json.dumps(payload), time.time()),
+        )
 
 
 def _to_float(val: Any) -> Optional[float]:
@@ -89,34 +145,73 @@ async def lookup_barcode(barcode: str) -> BarcodeLookupResponse:
         return BarcodeLookupResponse(
             found=False,
             barcode=barcode,
-            message="Invalid barcode format. Enter digits only.",
+            message="Invalid barcode format. Enter digits only or upload a back-of-pack photo.",
+            fallback_to_ocr=True,
         )
 
-    headers = {"User-Agent": "Healthiswealth/1.0 (+https://github.com/reubenskariah/Healthiswealth)"}
-    url = f"{OFF_API_BASE}/{clean_code}.json"
+    cached = _cache_get(clean_code)
+    if cached and cached.get("product"):
+        label = map_off_product(clean_code, cached["product"])
+        return BarcodeLookupResponse(
+            found=True,
+            barcode=clean_code,
+            label=label,
+            message="Loaded from local Open Food Facts v3 cache. Confirm values against your packet.",
+            data_source="Open Food Facts v3 (cached)",
+            cache_hit=True,
+            fallback_to_ocr=False,
+        )
+
+    global _last_request_ts
+    async with _rate_lock:
+        elapsed = time.monotonic() - _last_request_ts
+        if elapsed < MIN_READ_INTERVAL_SECONDS:
+            await asyncio.sleep(MIN_READ_INTERVAL_SECONDS - elapsed)
+        _last_request_ts = time.monotonic()
+
+    headers = {"User-Agent": "Healthiswealth/2.0 (personalized-scanner; +https://github.com/reubenskariah/Healthiswealth)"}
+    url = f"{OFF_API_V3_BASE}/{clean_code}.json"
     try:
         async with httpx.AsyncClient(headers=headers, timeout=12.0) as client:
             resp = await client.get(url)
+            if resp.status_code == 404:
+                return BarcodeLookupResponse(
+                    found=False,
+                    barcode=clean_code,
+                    message="Barcode not found in Open Food Facts v3. Switching to back-of-pack photo OCR.",
+                    data_source="Open Food Facts v3",
+                    fallback_to_ocr=True,
+                )
             resp.raise_for_status()
             payload = resp.json()
     except (httpx.HTTPError, ValueError) as exc:
         return BarcodeLookupResponse(
             found=False,
             barcode=clean_code,
-            message=f"Could not reach Open Food Facts ({exc}). Use photo/manual entry instead.",
+            message=f"Open Food Facts v3 unreachable ({exc}). Use back-of-pack photo OCR instead.",
+            data_source="Open Food Facts v3",
+            fallback_to_ocr=True,
         )
 
-    if payload.get("status") != 1 or not payload.get("product"):
+    status = payload.get("status")
+    product = payload.get("product")
+    if status not in {"success", "success_with_warnings", 1} or not product:
         return BarcodeLookupResponse(
             found=False,
             barcode=clean_code,
-            message="Product not found in Open Food Facts. Take a back-of-pack photo or enter label values.",
+            message="Product not found in Open Food Facts v3. Use back-of-pack photo OCR instead.",
+            data_source="Open Food Facts v3",
+            fallback_to_ocr=True,
         )
 
-    label = map_off_product(clean_code, payload["product"])
+    _cache_set(clean_code, {"product": product})
+    label = map_off_product(clean_code, product)
     return BarcodeLookupResponse(
         found=True,
         barcode=clean_code,
         label=label,
-        message="Product loaded from Open Food Facts. Confirm values against your physical packet before checking.",
+        message="Loaded from Open Food Facts v3. Confirm values against your physical packet before checking.",
+        data_source="Open Food Facts v3",
+        cache_hit=False,
+        fallback_to_ocr=False,
     )

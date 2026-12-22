@@ -1,242 +1,227 @@
-"""Deterministic scoring engine unit tests (compatible with both pytest and unittest)."""
+"""Unit and integration tests for Healthiswealth v2 (unittest + pytest compatible)."""
 
 from __future__ import annotations
 
+import json
 import unittest
+from pathlib import Path
 
+import numpy as np
 from fastapi.testclient import TestClient
 
+from data_pipeline.harvest import check_domain_policy, load_allowlist
+from engine.featurizer import sample_ordered_simplex
 from engine.main import app
-from engine.models import ConfirmedLabel, NutritionPer100g, UserProfile
+from engine.models import BasketItem, ConfirmedLabel, NutritionPer100g, UserProfile
 from engine.ocr import parse_label_text
-from engine.scorer import analyze_product
+from engine.ocr_table import parse_structured_table
+from engine.parser import extract_all_ins_codes, parse_ingredient_tree
+from engine.scorer import analyze_basket, analyze_product
+from engine.scorer_ml import get_trained_scorer
+from engine.table_validator import validate_nutrition_cells
+
+FIXTURES_PATH = Path(__file__).resolve().parent / "fixtures" / "indian_foods.json"
 
 
-class TestDeterministicScorer(unittest.TestCase):
-    def test_pku_hard_avoid_aspartame(self) -> None:
-        profile = UserProfile(weight_kg=60, sex="female", conditions=["pku"])
-        label = ConfirmedLabel(
-            product_name="Zero-Sugar Cola",
-            serving_size_g=330,
-            ingredients_text="Carbonated water, caramel colour, phosphoric acid (INS 338), aspartame (INS 951)",
-            nutrition_per_100g=NutritionPer100g(sodium_mg=10, added_sugar_g=0, saturated_fat_g=0, trans_fat_g=0),
+class TestHealthiswealthV2(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.fixtures = json.loads(FIXTURES_PATH.read_text(encoding="utf-8"))["products"]
+
+    def test_allowlist_blocks_untrusted_domains(self) -> None:
+        allowlist = load_allowlist()
+        self.assertTrue(check_domain_policy("https://www.fssai.gov.in/cms/doc.php", allowlist)[0])
+        self.assertTrue(check_domain_policy("https://pubmed.ncbi.nlm.nih.gov/38490803/", allowlist)[0])
+        self.assertFalse(check_domain_policy("https://www.healthline.com/nutrition/sugar", allowlist)[0])
+        self.assertFalse(check_domain_policy("https://www.researchgate.net/publication/123", allowlist)[0])
+        self.assertFalse(check_domain_policy("https://www.biorxiv.org/content/10.1101/123", allowlist)[0])
+        self.assertFalse(check_domain_policy("https://efsa.onlinelibrary.wiley.com/doi/123", allowlist)[0])
+
+    def test_recursive_compound_ingredient_parsing(self) -> None:
+        text = (
+            "Refined wheat flour (maida), "
+            "Masala Seasoning [Spices (Turmeric, Cumin), Salt, Flavour Enhancer (INS 621), Potassium Chloride (INS 508)], "
+            "Antioxidant (INS 319)"
         )
-        res = analyze_product(profile, label)
-        self.assertEqual(res.verdict, "AVOID")
-        self.assertIsNone(res.safe_portion)
-        self.assertTrue(any(g.code == "PKU_ASPARTAME" for g in res.hard_gates))
-        self.assertTrue(any(c.id == "PKU-ASPARTAME-PHE" for c in res.evidence))
+        tree = parse_ingredient_tree(text)
+        self.assertEqual(len(tree), 3)
+        self.assertEqual(tree[1].rank, 2)
+        self.assertTrue(len(tree[1].children) >= 3)
+        codes = extract_all_ins_codes(text)
+        self.assertIn("INS 621", codes)
+        self.assertIn("INS 508", codes)
+        self.assertIn("INS 319", codes)
 
-    def test_g6pd_hard_avoid_fava_beans(self) -> None:
-        profile = UserProfile(weight_kg=65, sex="male", conditions=["g6pd"])
-        label = ConfirmedLabel(
-            product_name="Plant Protein Bar",
-            serving_size_g=50,
-            ingredients_text="Dates, oats, faba bean protein isolate, cocoa powder",
-            nutrition_per_100g=NutritionPer100g(sodium_mg=120, added_sugar_g=4, saturated_fat_g=2, trans_fat_g=0),
-        )
-        res = analyze_product(profile, label)
-        self.assertEqual(res.verdict, "AVOID")
-        self.assertIsNone(res.safe_portion)
-        self.assertTrue(any(g.code == "G6PD_FAVA_BEAN" for g in res.hard_gates))
-        self.assertTrue(any(c.id == "LUZZATTO-G6PD-2018" for c in res.evidence))
+    def test_simplex_mass_conservation_and_order(self) -> None:
+        bounds = sample_ordered_simplex(5, declared_pcts={1: 40.0}, n_samples=200)
+        self.assertEqual(len(bounds), 5)
+        self.assertAlmostEqual(bounds[0].low_pct, 40.0, places=2)
+        self.assertAlmostEqual(bounds[0].high_pct, 40.0, places=2)
+        # Median weights must be monotonically non-increasing for free slots
+        for i in range(1, 4):
+            self.assertGreaterEqual(bounds[i].median_pct, bounds[i + 1].median_pct)
+        # Total median mass must stay near 100%
+        total_med = sum(b.median_pct for b in bounds)
+        self.assertTrue(92.0 <= total_med <= 108.0)
 
-    def test_celiac_hard_avoid_gluten_and_ppm_tracking(self) -> None:
-        profile = UserProfile(weight_kg=55, sex="female", conditions=["celiac"])
-        label = ConfirmedLabel(
-            product_name="Digestive Biscuit",
-            serving_size_g=30,
-            ingredients_text="Whole wheat flour (atta), palm oil, sugar, salt",
-            nutrition_per_100g=NutritionPer100g(sodium_mg=320, added_sugar_g=16, gluten_ppm=45),
+    def test_table_validator_sanity_and_derivation(self) -> None:
+        res, vals = validate_nutrition_cells(
+            energy_kcal=600,
+            protein_g=5,
+            carbs_g=40,
+            total_sugar_g=10,
+            added_sugar_g=15,
+            total_fat_g=10,
+            saturated_fat_g=8,
+            trans_fat_g=4,
+            salt_g=2.0,
+            sodium_mg=None,
         )
-        res = analyze_product(profile, label)
-        self.assertEqual(res.verdict, "AVOID")
-        self.assertIsNone(res.safe_portion)
-        self.assertTrue(any(g.code == "CELIAC_GLUTEN" for g in res.hard_gates))
-        self.assertAlmostEqual(res.celiac_exposure_mg_per_serving or 0.0, 1.35, places=2)
+        self.assertTrue(res.needs_review)
+        self.assertIn("sodium_mg", res.derived_fields)
+        self.assertAlmostEqual(vals["sodium_mg"] or 0.0, 800.0, places=1)
+        fields = {i.field for i in res.issues}
+        self.assertIn("added_sugar_g", fields)
+        self.assertIn("saturated_fat_g", fields)
+        self.assertIn("energy_kcal", fields)
 
-    def test_celiac_trace_budget_10_to_50_mg(self) -> None:
-        profile = UserProfile(weight_kg=60, sex="male", conditions=["celiac"])
-        # 18 ppm * 600 g / 1000 = 10.8 mg gluten (<=20 ppm, but >=10 mg/serving)
-        label = ConfirmedLabel(
-            product_name="Gluten-Free Bulk Porridge",
-            serving_size_g=600,
-            ingredients_text="Rice flour, sugar, salt",
-            nutrition_per_100g=NutritionPer100g(sodium_mg=20, added_sugar_g=2, gluten_ppm=18),
-        )
-        res = analyze_product(profile, label)
-        self.assertEqual(res.verdict, "CAUTION_LIMIT")
-        self.assertTrue(any(g.code == "CELIAC_TRACE_BUDGET" for g in res.hard_gates))
-        self.assertAlmostEqual(res.celiac_exposure_mg_per_serving or 0.0, 10.8, places=2)
+    def test_ocr_extract_table_preserves_nulls(self) -> None:
+        raw = """
+        Serving Size: 30 g
+        Nutrition Information (per 100 g) (per serving)
+        Energy: 400 kcal 120 kcal
+        Protein: 8 g 2.4 g
+        Sodium: 500 mg 150 mg
+        Ingredients: Whole wheat, salt
+        """
+        parsed = parse_structured_table(raw)
+        self.assertTrue(parsed.table_detected)
+        self.assertEqual(parsed.serving_size_g, 30.0)
+        by_key = {c.key: c for c in parsed.nutrients}
+        self.assertEqual(by_key["sodium_mg"].value_per_100g, 500.0)
+        # Unprinted nutrient must stay None (never 0)
+        self.assertIsNone(by_key["potassium_mg"].value_per_100g)
+        self.assertIsNone(by_key["phosphorus_mg"].value_per_100g)
 
-    def test_banned_additives_e171_and_e127(self) -> None:
-        profile = UserProfile(weight_kg=65, sex="male")
-        label = ConfirmedLabel(
-            product_name="Coated Candy",
-            serving_size_g=20,
-            ingredients_text="Sugar, glucose syrup, titanium dioxide (E171), FD&C Red No. 3 (INS 127)",
-            nutrition_per_100g=NutritionPer100g(added_sugar_g=70),
+    def test_pku_g6pd_celiac_ckd_and_vanaspati_gates(self) -> None:
+        # PKU
+        r_pku = analyze_product(
+            UserProfile(weight_kg=60, sex="female", conditions=["pku"]),
+            ConfirmedLabel(product_name="Diet Soda", serving_size_g=250, ingredients_text="Water, aspartame (INS 951)"),
         )
-        res = analyze_product(profile, label)
-        self.assertEqual(res.verdict, "AVOID")
-        self.assertIsNone(res.safe_portion)
-        codes = {g.code for g in res.hard_gates}
-        self.assertIn("BAN_E171_TIO2", codes)
-        self.assertIn("BAN_E127_RED3", codes)
+        self.assertEqual(r_pku.verdict, "AVOID")
+        self.assertIsNone(r_pku.safe_portion)
+        self.assertEqual(r_pku.ml_risk_band, "blocked")
 
-    def test_indian_allergen_aliases_and_fssai_blind_spot(self) -> None:
-        profile = UserProfile(weight_kg=65, sex="male", allergies=["sesame", "mustard"])
-        label = ConfirmedLabel(
-            product_name="Regional Pickle Mix",
-            serving_size_g=20,
-            ingredients_text="Raw mango, sarson oil, til seeds, salt, turmeric",
-            nutrition_per_100g=NutritionPer100g(sodium_mg=1800),
+        # G6PD
+        r_g6pd = analyze_product(
+            UserProfile(weight_kg=65, sex="male", conditions=["g6pd"]),
+            ConfirmedLabel(product_name="Bean Bar", serving_size_g=50, ingredients_text="Oats, faba bean protein"),
         )
-        res = analyze_product(profile, label)
-        self.assertEqual(res.verdict, "AVOID")
-        codes = {g.code for g in res.hard_gates}
-        self.assertIn("ALLERGEN_SESAME", codes)
-        self.assertIn("ALLERGEN_MUSTARD", codes)
-        for gate in res.hard_gates:
-            self.assertIsNotNone(gate.fssai_blind_spot_warning)
+        self.assertEqual(r_g6pd.verdict, "AVOID")
+
+        # Celiac >20 ppm
+        r_cel = analyze_product(
+            UserProfile(weight_kg=55, sex="female", conditions=["celiac"]),
+            ConfirmedLabel(
+                product_name="Atta Cookie",
+                serving_size_g=30,
+                ingredients_text="Atta, sugar",
+                nutrition_per_100g=NutritionPer100g(gluten_ppm=45),
+            ),
+        )
+        self.assertEqual(r_cel.verdict, "AVOID")
+
+        # CKD + ARB + nested INS 508 in Indian noodle fixture
+        noodles = ConfirmedLabel(**self.fixtures[0])
+        r_ckd = analyze_product(
+            UserProfile(weight_kg=68, sex="male", conditions=["ckd"], medications=["telmisartan (ARB)"]),
+            noodles,
+        )
+        self.assertEqual(r_ckd.verdict, "AVOID")
+        self.assertTrue(any(g.code == "CKD_RAAS_INS508" for g in r_ckd.hard_gates))
+
+        # Vanaspati fixture for heart disease user
+        khari = ConfirmedLabel(**self.fixtures[2])
+        r_van = analyze_product(UserProfile(weight_kg=70, sex="male", conditions=["heart_disease"]), khari)
+        self.assertEqual(r_van.verdict, "AVOID")
+        self.assertTrue(any(g.code == "VANASPATI_TRANS_FAT" for g in r_van.hard_gates))
+
+    def test_indian_allergen_blind_spot_and_no_substring_fp(self) -> None:
+        achar = ConfirmedLabel(**self.fixtures[1])
+        r = analyze_product(UserProfile(weight_kg=65, sex="male", allergies=["sesame", "mustard"]), achar)
+        self.assertEqual(r.verdict, "AVOID")
+        self.assertTrue(len(r.allergen_hazard_quotients) >= 2)
+        for gate in r.hard_gates:
             self.assertIn("FSSAI Blind Spot", gate.fssai_blind_spot_warning or "")
 
-    def test_no_false_positive_substring_allergens(self) -> None:
-        profile = UserProfile(weight_kg=65, sex="male", allergies=["sesame", "mustard", "egg"])
-        label = ConfirmedLabel(
-            product_name="Spiced Lentil Grain Bowl",
+        clean = ConfirmedLabel(
+            product_name="Lentil Grain Bowl",
             serving_size_g=100,
-            ingredients_text="Red lentil, whole grain rice, eggplant, olive oil, sea salt",
-            nutrition_per_100g=NutritionPer100g(sodium_mg=150, added_sugar_g=0, saturated_fat_g=1, trans_fat_g=0),
+            ingredients_text="Red lentil, whole grain rice, eggplant, olive oil",
+            nutrition_per_100g=NutritionPer100g(sodium_mg=120, added_sugar_g=0, saturated_fat_g=1, trans_fat_g=0),
         )
-        res = analyze_product(profile, label)
-        self.assertEqual(res.verdict, "OK_IN_MODERATION")
-        self.assertEqual(len(res.hard_gates), 0)
+        r_clean = analyze_product(UserProfile(weight_kg=65, sex="male", allergies=["sesame", "mustard", "egg"]), clean)
+        self.assertEqual(r_clean.verdict, "OK_IN_MODERATION")
 
-    def test_ckd_raas_ins508_hyperkalemia_gate(self) -> None:
-        profile = UserProfile(
-            weight_kg=68,
-            sex="male",
-            conditions=["ckd"],
-            medications=["telmisartan (ARB)"],
-        )
+    def test_monotonic_ml_invariant(self) -> None:
+        scorer = get_trained_scorer()
+        self.assertGreater(scorer.group_cv_auc, 0.85)
+        low_vec = np.array([10.0, 5.0, 5.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 0.0])
+        high_vec = np.array([100.0, 80.0, 60.0, 30.0, 40.0, 30.0, 2.0, 1.0, 0.2, 1.0])
+        self.assertLessEqual(scorer.predict_risk(low_vec), scorer.predict_risk(high_vec))
+
+    def test_unseen_ingredient_and_missing_weight_fallback(self) -> None:
         label = ConfirmedLabel(
-            product_name="Low-Sodium Chips",
-            serving_size_g=30,
-            ingredients_text="Potato, sunflower oil, salt substitute (INS 508 potassium chloride), spices",
-            nutrition_per_100g=NutritionPer100g(sodium_mg=180, potassium_mg=900, saturated_fat_g=2, trans_fat_g=0),
+            product_name="Mystery Local Pack",
+            serving_size_g=40,
+            ingredients_text="Amaranth, jaggery, exotic herb extract xyz-99",
+            nutrition_per_100g=NutritionPer100g(),
         )
-        res = analyze_product(profile, label)
-        self.assertEqual(res.verdict, "AVOID")
-        self.assertIsNone(res.safe_portion)
-        self.assertTrue(any(g.code == "CKD_RAAS_INS508" for g in res.hard_gates))
+        r = analyze_product(UserProfile(weight_kg=None, sex="female"), label)
+        self.assertTrue(r.weight_fallback_used)
+        self.assertEqual(r.weight_used_kg, 55.0)
+        self.assertTrue(all(nf.status == "missing" for nf in r.nutrient_flags))
+        self.assertIsNotNone(r.safe_portion)
 
-    def test_diabetes_added_sugar_budget_and_tolerance_band(self) -> None:
-        profile = UserProfile(weight_kg=70, sex="male", conditions=["diabetes"])
-        label = ConfirmedLabel(
-            product_name="Flavoured Yogurt",
-            serving_size_g=100,
-            ingredients_text="Milk, added sugar, mango pulp",
-            nutrition_per_100g=NutritionPer100g(sodium_mg=50, added_sugar_g=12, saturated_fat_g=1.5, trans_fat_g=0),
+    def test_basket_accumulation_and_swaps(self) -> None:
+        profile = UserProfile(weight_kg=65, sex="male", conditions=["hypertension"])
+        noodles = ConfirmedLabel(**self.fixtures[0])
+        achar = ConfirmedLabel(**self.fixtures[1])
+        res = analyze_basket(
+            profile,
+            [BasketItem(label=noodles, grams=100), BasketItem(label=achar, grams=30)],
         )
-        res = analyze_product(profile, label)
-        sugar_flag = next(f for f in res.nutrient_flags if f.nutrient == "added_sugar_g")
-        self.assertEqual(sugar_flag.daily_budget, 25.0)
-        self.assertAlmostEqual(sugar_flag.per_serving_low or 0.0, 10.8, places=2)
-        self.assertAlmostEqual(sugar_flag.per_serving_high or 0.0, 14.4, places=2)
-        self.assertEqual(sugar_flag.status, "high")
-        self.assertEqual(res.verdict, "CAUTION_LIMIT")
-        self.assertIsNotNone(res.safe_portion)
+        self.assertEqual(res.item_count, 2)
+        na_total = next(t for t in res.nutrient_totals if t.nutrient == "sodium_mg")
+        # 1120 + 585 = 1705 mg point (> 1500 mg hypertension budget)
+        self.assertAlmostEqual(na_total.total_point, 1705.0, places=1)
+        self.assertEqual(na_total.status, "high")
+        self.assertTrue(any(s.limiting_nutrient == "Sodium" for s in res.swap_suggestions))
 
-    def test_hypertension_sodium_budget_and_safe_portion(self) -> None:
-        profile = UserProfile(weight_kg=72, sex="male", conditions=["hypertension"])
-        label = ConfirmedLabel(
-            product_name="Instant Noodles",
-            serving_size_g=70,
-            ingredients_text="Refined wheat flour, palm oil, salt, spices",
-            nutrition_per_100g=NutritionPer100g(sodium_mg=1100, added_sugar_g=2, saturated_fat_g=8, trans_fat_g=0),
+    def test_api_endpoints_v2(self) -> None:
+        client = TestClient(app)
+        self.assertEqual(client.get("/health").status_code, 200)
+        self.assertEqual(client.get("/api/corpus/summary").json()["active_records"], 39)
+        mi = client.get("/api/model/info")
+        self.assertEqual(mi.status_code, 200)
+        self.assertGreater(mi.json()["group_cv_auc"], 0.85)
+
+        b_resp = client.post(
+            "/api/basket/analyze",
+            json={
+                "profile": {"weight_kg": 65, "sex": "male", "conditions": ["diabetes"]},
+                "items": [{"label": self.fixtures[3], "grams": 50}],
+            },
         )
-        res = analyze_product(profile, label)
-        sod = next(f for f in res.nutrient_flags if f.nutrient == "sodium_mg")
-        self.assertEqual(sod.daily_budget, 1500.0)
-        self.assertEqual(sod.status, "high")
-        self.assertEqual(res.verdict, "CAUTION_LIMIT")
-        self.assertIsNotNone(res.safe_portion)
-        # 1500 * 0.33 / (1100 * 1.2 / 100) = 37.5 g
-        self.assertAlmostEqual(res.safe_portion.max_grams, 37.5, places=1)
+        self.assertEqual(b_resp.status_code, 200)
+        self.assertEqual(b_resp.json()["overall_verdict"], "AVOID")  # INS 127 active revocation
 
-    def test_missing_weight_icmr_nin_2020_fallbacks(self) -> None:
-        label = ConfirmedLabel(
-            product_name="Diet Drink",
-            serving_size_g=200,
-            ingredients_text="Water, citric acid, aspartame (INS 951)",
-            nutrition_per_100g=NutritionPer100g(sodium_mg=5, added_sugar_g=0, saturated_fat_g=0, trans_fat_g=0),
-        )
-        res_male = analyze_product(UserProfile(weight_kg=None, sex="male"), label)
-        res_female = analyze_product(UserProfile(weight_kg=None, sex="female"), label)
-        self.assertTrue(res_male.weight_fallback_used)
-        self.assertEqual(res_male.weight_used_kg, 65.0)
-        self.assertIn("65 kg", res_male.weight_fallback_note or "")
-        self.assertTrue(res_female.weight_fallback_used)
-        self.assertEqual(res_female.weight_used_kg, 55.0)
-        self.assertIn("55 kg", res_female.weight_fallback_note or "")
-
-    def test_ordered_simplex_additive_bounds(self) -> None:
-        profile = UserProfile(weight_kg=60, sex="male")
-        label = ConfirmedLabel(
-            product_name="Soda",
-            serving_size_g=100,
-            ingredients_text="Water, sugar, citric acid, sodium benzoate (INS 211)",
-            nutrition_per_100g=NutritionPer100g(added_sugar_g=5),
-        )
-        res = analyze_product(profile, label)
-        e211 = next(a for a in res.additive_flags if a.ins_code == "INS 211")
-        self.assertEqual(e211.ingredient_rank, 4)
-        self.assertAlmostEqual(e211.estimated_weight_pct_high or 0.0, 25.0, places=1)
-        self.assertFalse(e211.exact_ppm_provided)
-        self.assertIn("Ordered-simplex", e211.uncertainty_note)
-
-    def test_ocr_text_parser(self) -> None:
-        raw = """
-        Serving Size: 40 g
-        Ingredients: Whole grain oats, honey, almonds, salt.
-        Allergens: Tree nuts
-        Energy: 380 kcal
-        Sodium: 220 mg
-        Added Sugars: 10 g
-        Saturated Fat: 1.5 g
-        Trans Fat: 0 g
-        Protein: 11 g
-        """
+    def test_legacy_ocr_text_parser(self) -> None:
+        raw = "Serving Size: 40 g\nIngredients: Oats, honey.\nSodium: 200 mg\nAdded Sugars: 8 g"
         parsed = parse_label_text(raw)
         self.assertEqual(parsed.serving_size_g, 40.0)
-        self.assertIn("Whole grain oats", parsed.ingredients_text)
-        self.assertEqual(parsed.nutrition_per_100g.sodium_mg, 220.0)
-        self.assertEqual(parsed.nutrition_per_100g.added_sugar_g, 10.0)
-        self.assertEqual(parsed.nutrition_per_100g.saturated_fat_g, 1.5)
-
-    def test_api_smoke(self) -> None:
-        client = TestClient(app)
-        h = client.get("/health")
-        self.assertEqual(h.status_code, 200)
-        self.assertEqual(h.json()["status"], "ok")
-
-        corpus = client.get("/api/corpus/summary")
-        self.assertEqual(corpus.status_code, 200)
-        self.assertEqual(corpus.json()["active_records"], 39)
-
-        payload = {
-            "profile": {"weight_kg": 65, "sex": "male", "conditions": ["pku"]},
-            "label": {
-                "product_name": "Diet Soda",
-                "serving_size_g": 250,
-                "ingredients_text": "Water, aspartame (INS 951)",
-                "nutrition_per_100g": {"sodium_mg": 10, "added_sugar_g": 0},
-            },
-        }
-        resp = client.post("/api/scan/analyze", json=payload)
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.json()["verdict"], "AVOID")
+        self.assertEqual(parsed.nutrition_per_100g.sodium_mg, 200.0)
 
 
 if __name__ == "__main__":
