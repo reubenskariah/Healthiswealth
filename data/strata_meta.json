@@ -1,0 +1,44 @@
+{
+  "version": "1.0.0",
+  "updated_at": "2026-12-22",
+  "total_target": 300,
+  "total_seed": 39,
+  "total_gap": 261,
+  "strata": [
+    {
+      "id": "regulatory_india_global",
+      "label": "India and Global Food Regulations",
+      "target": 60,
+      "seed": 11,
+      "gap": 49
+    },
+    {
+      "id": "additives_toxicology",
+      "label": "Additives, ADI, and Hazard Toxicology",
+      "target": 60,
+      "seed": 7,
+      "gap": 53
+    },
+    {
+      "id": "clinical_nutrition_conditions",
+      "label": "Clinical Nutrition and Chronic Conditions",
+      "target": 65,
+      "seed": 8,
+      "gap": 57
+    },
+    {
+      "id": "allergens_intolerances",
+      "label": "Allergens, Thresholds, and Metabolic Contraindications",
+      "target": 65,
+      "seed": 7,
+      "gap": 58
+    },
+    {
+      "id": "label_tolerances_databases",
+      "label": "Label Tolerances, Composition, and Open Databases",
+      "target": 50,
+      "seed": 6,
+      "gap": 44
+    }
+  ]
+}

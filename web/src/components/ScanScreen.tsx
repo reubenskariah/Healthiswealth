@@ -1,0 +1,389 @@
+import { Html5Qrcode } from "html5-qrcode";
+import { Barcode, Camera, CheckCircle2, FileImage, Loader2, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { extractOcrFromImage, lookupBarcode } from "../api";
+import { SAMPLE_LABELS } from "../constants";
+import type { ConfirmedLabel, NutritionPer100g } from "../types";
+
+interface ScanScreenProps {
+  label: ConfirmedLabel;
+  onLabelChange: (next: ConfirmedLabel) => void;
+  onAnalyze: () => Promise<void>;
+  analyzing: boolean;
+}
+
+const NUTRITION_FIELDS: { key: keyof NutritionPer100g; label: string; unit: string }[] = [
+  { key: "energy_kcal", label: "Energy", unit: "kcal" },
+  { key: "sodium_mg", label: "Sodium", unit: "mg" },
+  { key: "added_sugar_g", label: "Added sugar", unit: "g" },
+  { key: "total_sugar_g", label: "Total sugar", unit: "g" },
+  { key: "saturated_fat_g", label: "Saturated fat", unit: "g" },
+  { key: "trans_fat_g", label: "Trans fat", unit: "g" },
+  { key: "potassium_mg", label: "Potassium", unit: "mg" },
+  { key: "phosphorus_mg", label: "Phosphorus", unit: "mg" },
+  { key: "protein_g", label: "Protein", unit: "g" },
+  { key: "fiber_g", label: "Fiber", unit: "g" },
+  { key: "gluten_ppm", label: "Gluten (if tested)", unit: "ppm" },
+];
+
+export function ScanScreen({ label, onLabelChange, onAnalyze, analyzing }: ScanScreenProps) {
+  const [barcodeInput, setBarcodeInput] = useState(label.barcode ?? "");
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [busyMessage, setBusyMessage] = useState<string | null>(null);
+  const [statusNote, setStatusNote] = useState<{ kind: "ok" | "warn"; text: string } | null>(null);
+  const scannerRef = useRef<Html5Qrcode | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const stopCamera = async () => {
+    const inst = scannerRef.current;
+    scannerRef.current = null;
+    if (inst) {
+      try {
+        if (inst.isScanning) {
+          await inst.stop();
+        }
+        inst.clear();
+      } catch {
+        // Ignore teardown errors
+      }
+    }
+    setScannerOpen(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      void stopCamera();
+    };
+  }, []);
+
+  const handleBarcodeSearch = async (codeToFetch?: string) => {
+    const code = (codeToFetch ?? barcodeInput).trim();
+    if (!code) return;
+    setBusyMessage("Looking up barcode in Open Food Facts...");
+    setStatusNote(null);
+    try {
+      const res = await lookupBarcode(code);
+      if (res.found && res.label) {
+        onLabelChange(res.label);
+        setBarcodeInput(res.barcode);
+        setStatusNote({ kind: "ok", text: res.message });
+      } else {
+        setStatusNote({ kind: "warn", text: res.message });
+      }
+    } catch (err) {
+      setStatusNote({
+        kind: "warn",
+        text: err instanceof Error ? err.message : "Could not reach barcode API.",
+      });
+    } finally {
+      setBusyMessage(null);
+    }
+  };
+
+  const startCamera = async () => {
+    setStatusNote(null);
+    setScannerOpen(true);
+    setTimeout(async () => {
+      try {
+        const scanner = new Html5Qrcode("barcode-reader");
+        scannerRef.current = scanner;
+        await scanner.start(
+          { facingMode: "environment" },
+          { fps: 10, qrbox: { width: 240, height: 120 } },
+          async (decodedText) => {
+            await stopCamera();
+            setBarcodeInput(decodedText);
+            await handleBarcodeSearch(decodedText);
+          },
+          () => {
+            // Ignore per-frame decode misses
+          }
+        );
+      } catch {
+        setScannerOpen(false);
+        setStatusNote({
+          kind: "warn",
+          text: "Camera access was unavailable. Enter the barcode digits or upload a packet photo.",
+        });
+      }
+    }, 60);
+  };
+
+  const handlePhotoUpload = async (file: File) => {
+    setBusyMessage("Extracting raw label text (OCR only, no AI safety judgment)...");
+    setStatusNote(null);
+    try {
+      const res = await extractOcrFromImage(file);
+      onLabelChange({
+        ...res.label,
+        product_name: label.product_name || res.label.product_name,
+      });
+      if (res.warnings.length > 0) {
+        setStatusNote({ kind: "warn", text: res.warnings.join(" ") });
+      } else {
+        setStatusNote({
+          kind: "ok",
+          text: `Extracted via ${res.backend_used}. Verify every field against the packet before checking.`,
+        });
+      }
+    } catch (err) {
+      setStatusNote({
+        kind: "warn",
+        text: err instanceof Error ? err.message : "OCR extraction failed.",
+      });
+    } finally {
+      setBusyMessage(null);
+    }
+  };
+
+  const updateNutrient = (key: keyof NutritionPer100g, raw: string) => {
+    onLabelChange({
+      ...label,
+      nutrition_per_100g: {
+        ...label.nutrition_per_100g,
+        [key]: raw === "" ? null : Number(raw),
+      },
+    });
+  };
+
+  return (
+    <section className="view-enter space-y-6">
+      <div className="space-y-1.5">
+        <h1 className="font-serif text-2xl font-medium tracking-tight text-ink sm:text-[28px]">
+          Scan & confirm packet
+        </h1>
+        <p className="text-sm text-muted">
+          Scan a barcode, upload a back-of-pack photo for OCR text extraction, or pick a sample.
+          Confirm the fields below before running the deterministic check.
+        </p>
+      </div>
+
+      {/* Capture toolbar */}
+      <div className="rounded-lg border border-line bg-surface p-5 space-y-4">
+        <div className="flex flex-col gap-3 sm:flex-row">
+          <div className="flex flex-1 gap-2">
+            <input
+              type="text"
+              inputMode="numeric"
+              value={barcodeInput}
+              onChange={(e) => setBarcodeInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void handleBarcodeSearch();
+              }}
+              placeholder="Enter barcode digits (e.g., 8901058851298)"
+              className="tabular flex-1 rounded-md border border-line bg-paper/40 px-3 py-2 text-sm text-ink focus:border-ink focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => void handleBarcodeSearch()}
+              disabled={Boolean(busyMessage)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-3.5 py-2 text-sm font-medium text-ink transition-colors hover:bg-paper disabled:opacity-50"
+            >
+              <Barcode className="h-4 w-4" />
+              Lookup
+            </button>
+          </div>
+
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => (scannerOpen ? void stopCamera() : void startCamera())}
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border border-line bg-paper/60 px-3.5 py-2 text-sm font-medium text-ink transition-colors hover:bg-paper sm:flex-none"
+            >
+              {scannerOpen ? <X className="h-4 w-4" /> : <Camera className="h-4 w-4" />}
+              {scannerOpen ? "Close" : "Camera"}
+            </button>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void handlePhotoUpload(file);
+                e.target.value = "";
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={Boolean(busyMessage)}
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border border-line bg-paper/60 px-3.5 py-2 text-sm font-medium text-ink transition-colors hover:bg-paper disabled:opacity-50 sm:flex-none"
+            >
+              <FileImage className="h-4 w-4" />
+              Photo OCR
+            </button>
+          </div>
+        </div>
+
+        {scannerOpen && (
+          <div className="overflow-hidden rounded-md border border-line bg-ink/5">
+            <div id="barcode-reader" className="w-full" />
+          </div>
+        )}
+
+        {busyMessage && (
+          <div className="flex items-center gap-2 text-xs text-muted">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <span>{busyMessage}</span>
+          </div>
+        )}
+
+        {statusNote && (
+          <div
+            className={`rounded-md border px-3 py-2 text-xs leading-relaxed ${
+              statusNote.kind === "ok"
+                ? "border-ok-border bg-ok-bg text-ok-fg"
+                : "border-limit-border bg-limit-bg text-limit-fg"
+            }`}
+          >
+            {statusNote.text}
+          </div>
+        )}
+
+        {/* Quick sample chips */}
+        <div className="pt-1">
+          <span className="mr-2 text-xs text-muted">Or load a sample packet:</span>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {SAMPLE_LABELS.map((sample) => (
+              <button
+                key={sample.name}
+                type="button"
+                onClick={() => {
+                  onLabelChange(sample.label);
+                  setBarcodeInput(sample.label.barcode ?? "");
+                  setStatusNote({
+                    kind: "ok",
+                    text: `Loaded sample: ${sample.name}. Edit any field below before checking.`,
+                  });
+                }}
+                className="rounded-md border border-line bg-paper/50 px-2.5 py-1 text-xs text-ink transition-colors hover:border-ink"
+              >
+                {sample.name} <span className="text-muted">({sample.tag})</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Editable review form */}
+      <div className="rounded-lg border border-line bg-surface p-5 sm:p-6 space-y-5">
+        <div className="flex items-center justify-between gap-2 border-b border-line pb-3">
+          <h2 className="text-xs font-medium uppercase tracking-wide text-muted">
+            Editable label preview (verify before checking)
+          </h2>
+          <span className="rounded border border-line px-2 py-0.5 text-[11px] uppercase tracking-wide text-muted">
+            {label.source}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <label className="block space-y-1 sm:col-span-2">
+            <span className="text-xs text-muted">Product name</span>
+            <input
+              type="text"
+              value={label.product_name}
+              onChange={(e) => onLabelChange({ ...label, product_name: e.target.value })}
+              placeholder="e.g., Masala Instant Noodles"
+              className="w-full rounded-md border border-line bg-paper/40 px-3 py-2 text-sm text-ink focus:border-ink focus:outline-none"
+            />
+          </label>
+
+          <label className="block space-y-1">
+            <span className="text-xs text-muted">Serving size (g)</span>
+            <input
+              type="number"
+              min={1}
+              max={2000}
+              step="1"
+              value={label.serving_size_g}
+              onChange={(e) =>
+                onLabelChange({
+                  ...label,
+                  serving_size_g: Math.max(1, Number(e.target.value) || 1),
+                })
+              }
+              className="tabular w-full rounded-md border border-line bg-paper/40 px-3 py-2 text-sm text-ink focus:border-ink focus:outline-none"
+            />
+          </label>
+        </div>
+
+        <label className="block space-y-1">
+          <span className="text-xs text-muted">
+            Ingredients list (descending order as printed on pack)
+          </span>
+          <textarea
+            rows={3}
+            value={label.ingredients_text}
+            onChange={(e) => onLabelChange({ ...label, ingredients_text: e.target.value })}
+            placeholder="Wheat flour (atta), palm oil, iodized salt, spices, acidity regulator (INS 330)..."
+            className="w-full rounded-md border border-line bg-paper/40 px-3 py-2 text-sm text-ink focus:border-ink focus:outline-none"
+          />
+        </label>
+
+        <label className="block space-y-1">
+          <span className="text-xs text-muted">Allergen "Contains" box (optional)</span>
+          <input
+            type="text"
+            value={label.allergen_declaration_text}
+            onChange={(e) =>
+              onLabelChange({ ...label, allergen_declaration_text: e.target.value })
+            }
+            placeholder="e.g., Contains wheat, milk"
+            className="w-full rounded-md border border-line bg-paper/40 px-3 py-2 text-sm text-ink focus:border-ink focus:outline-none"
+          />
+        </label>
+
+        <div className="space-y-2.5">
+          <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
+            Nutrition per 100 g (leave blank if omitted on pack)
+          </h3>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+            {NUTRITION_FIELDS.map((field) => (
+              <label key={field.key} className="block space-y-1">
+                <span className="text-xs text-muted">
+                  {field.label} ({field.unit})
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  step="any"
+                  value={label.nutrition_per_100g[field.key] ?? ""}
+                  onChange={(e) => updateNutrient(field.key, e.target.value)}
+                  placeholder="N/A"
+                  className="tabular w-full rounded-md border border-line bg-paper/40 px-2.5 py-1.5 text-sm text-ink focus:border-ink focus:outline-none"
+                />
+              </label>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-col-reverse items-stretch justify-between gap-3 sm:flex-row sm:items-center">
+        <p className="text-xs text-muted">
+          No LLM makes the safety decision. Rules execute deterministically on the confirmed label.
+        </p>
+        <button
+          type="button"
+          onClick={() => void onAnalyze()}
+          disabled={analyzing}
+          className="inline-flex items-center justify-center gap-2 rounded-md bg-ink px-6 py-2.5 text-sm font-medium text-paper transition-opacity hover:opacity-90 disabled:opacity-60"
+        >
+          {analyzing ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Checking...
+            </>
+          ) : (
+            <>
+              <CheckCircle2 className="h-4 w-4" />
+              Check Product
+            </>
+          )}
+        </button>
+      </div>
+    </section>
+  );
+}

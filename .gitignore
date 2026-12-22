@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Node / Vite
+node_modules/
+web/dist/
+web/.vite/
+*.tsbuildinfo
+
+# Secrets and local env
+.env
+.env.local
+.env.*.local
+
+# Raw documents and large caches
+*.pdf
+data/raw/
+data/cache/
+*.sqlite
+*.db
+
+# OS / Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

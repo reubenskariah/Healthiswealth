@@ -1,0 +1,400 @@
+{
+  "schema_version": "1.0.0",
+  "updated_at": "2026-12-22",
+  "reference_weights_kg": {
+    "male": 65.0,
+    "female": 55.0,
+    "other": 60.0,
+    "source_id": "ICMR-NIN-2020"
+  },
+  "label_tolerances": {
+    "restrictive_upper_multiplier": 1.2,
+    "fssai_lower_multiplier": 0.9,
+    "fda_class1_lower_multiplier": 0.8,
+    "restrictive_sources": ["US-FDA-21CFR101-9", "FSSAI-TOLERANCE-10"]
+  },
+  "non_diagnostic_notice": "Non-Diagnostic Decision-Support Notice: Healthiswealth provides educational, rule-based screening grounded in published food regulations and clinical nutrition guidelines. It does not diagnose disease, prescribe treatment, or replace advice from your doctor, registered dietitian, or allergist. Always verify the physical packet before eating.",
+  "precedence_hierarchy": [
+    "1. Active metabolic/IgE hard contraindications (PKU + aspartame, G6PD + fava bean, celiac + gluten, user IgE allergens)",
+    "2. Active regulatory bans and revocations (E171/TiO2 EU 2022/63, E127/FD&C Red No. 3 FDA 2025)",
+    "3. Condition-medication interaction gates (CKD + ACEi/ARB/finerenone + INS 508 potassium salts)",
+    "4. Stricter agency quantitative limits (most protective of ICMR-NIN, WHO, KDIGO, AHA, JECFA, EFSA)",
+    "5. General adult baseline limits with regulatory tolerance bands (-10% floor / 1.20x restrictive upper bound)"
+  ],
+  "daily_budgets": {
+    "default": {
+      "sodium_mg": { "value": 2000, "source_id": "WHO-SODIUM-2012" },
+      "added_sugar_g": { "value": 50, "conditional_value": 25, "source_id": "WHO-SUGAR-2015" },
+      "saturated_fat_g": { "value": 22, "source_id": "WHO-SFA-TFA-2023" },
+      "trans_fat_g": { "value": 2.2, "source_id": "WHO-SFA-TFA-2023" },
+      "potassium_mg": { "value": 3500, "direction": "target_min", "source_id": "ICMR-NIN-2020" },
+      "phosphorus_mg": { "value": 1000, "source_id": "KDOQI-PHOS-2020" }
+    },
+    "conditions": {
+      "hypertension": {
+        "sodium_mg": { "value": 1500, "source_id": "AHA-SODIUM-HTN" }
+      },
+      "diabetes": {
+        "added_sugar_g": { "value": 25, "source_id": "WHO-SUGAR-2015" }
+      },
+      "ckd": {
+        "sodium_mg": { "value": 2000, "source_id": "KDIGO-CKD-2024" },
+        "potassium_mg": { "value": 2000, "direction": "limit_max", "source_id": "KDIGO-CKD-2024" },
+        "phosphorus_mg": { "value": 800, "source_id": "KDOQI-PHOS-2020" }
+      },
+      "heart_disease": {
+        "sodium_mg": { "value": 1500, "source_id": "AHA-SODIUM-HTN" },
+        "saturated_fat_g": { "value": 13, "source_id": "WHO-SFA-TFA-2023" },
+        "trans_fat_g": { "value": 1.0, "source_id": "WHO-SFA-TFA-2023" }
+      },
+      "pregnancy": {
+        "sodium_mg": { "value": 2000, "source_id": "WHO-SODIUM-2012" },
+        "added_sugar_g": { "value": 25, "source_id": "ICMR-DIABETES-2024" }
+      }
+    }
+  },
+  "fssai_mandatory_allergens": [
+    "gluten",
+    "crustaceans",
+    "milk",
+    "egg",
+    "fish",
+    "peanut",
+    "tree_nut",
+    "soy",
+    "sulphite"
+  ],
+  "fssai_blind_spot_allergens": [
+    "sesame",
+    "mustard",
+    "celery",
+    "lupin",
+    "mollusc"
+  ],
+  "allergens": {
+    "gluten": {
+      "label": "Gluten / Wheat",
+      "fssai_mandatory": true,
+      "vital_4_ed05_mg_protein": 5.0,
+      "aliases": [
+        "wheat", "wheat flour", "whole wheat", "atta", "maida", "suji", "sooji",
+        "rava", "semolina", "barley", "jau", "rye", "malt", "spelt", "gluten",
+        "triticale", "seitan", "couscous", "dalia", "daliya", "bulgur", "oats"
+      ],
+      "source_ids": ["FSSAI-LD-2020", "CODEX-CXS-118-1979", "VITAL-4-ED05-2024", "INDIAN-ALLERGEN-ALIASES"]
+    },
+    "sesame": {
+      "label": "Sesame",
+      "fssai_mandatory": false,
+      "vital_4_ed05_mg_protein": 1.0,
+      "aliases": [
+        "sesame", "sesame seed", "sesame seeds", "sesame oil", "til", "teel",
+        "ellu", "nuvvulu", "gingelly", "gingelly oil", "tahini", "halvah", "benne",
+        "simsim", "rasbhari", "sesamum"
+      ],
+      "source_ids": ["EU-REG-1169-2011", "US-FDA-FASTER-2021", "VITAL-4-ED05-2024", "INDIAN-ALLERGEN-ALIASES"]
+    },
+    "mustard": {
+      "label": "Mustard",
+      "fssai_mandatory": false,
+      "vital_4_ed05_mg_protein": 1.0,
+      "aliases": [
+        "mustard", "mustard seed", "mustard seeds", "mustard oil", "mustard powder",
+        "rai", "sarson", "sarso", "kadugu", "mohri", "aavalu", "kasundi", "brassica",
+        "sinapis"
+      ],
+      "source_ids": ["EU-REG-1169-2011", "VITAL-4-ED05-2024", "INDIAN-ALLERGEN-ALIASES"]
+    },
+    "peanut": {
+      "label": "Peanut / Groundnut",
+      "fssai_mandatory": true,
+      "vital_4_ed05_mg_protein": 2.0,
+      "aliases": [
+        "peanut", "peanuts", "groundnut", "groundnuts", "groundnut oil",
+        "moongphali", "mungfali", "singdana", "shengdana", "kadalai", "verkadalai",
+        "palli", "arachis", "peanut butter"
+      ],
+      "source_ids": ["FSSAI-LD-2020", "VITAL-4-ED05-2024", "INDIAN-ALLERGEN-ALIASES"]
+    },
+    "tree_nut": {
+      "label": "Tree Nuts",
+      "fssai_mandatory": true,
+      "vital_4_ed05_mg_protein": 1.0,
+      "aliases": [
+        "almond", "almonds", "badam", "cashew", "cashews", "kaju", "pistachio",
+        "pista", "walnut", "walnuts", "akhrot", "hazelnut", "pecan", "macadamia",
+        "brazil nut", "pine nut", "chilgoza", "praline", "marzipan"
+      ],
+      "source_ids": ["FSSAI-LD-2020", "VITAL-4-ED05-2024", "INDIAN-ALLERGEN-ALIASES"]
+    },
+    "milk": {
+      "label": "Milk / Dairy",
+      "fssai_mandatory": true,
+      "vital_4_ed05_mg_protein": 2.0,
+      "aliases": [
+        "milk", "milk solids", "milk powder", "skimmed milk", "whole milk",
+        "whey", "casein", "caseinate", "lactose", "butter", "ghee", "cream",
+        "malai", "paneer", "curd", "dahi", "yogurt", "cheese", "buttermilk",
+        "chaas", "lassi", "khoya", "mawa"
+      ],
+      "source_ids": ["FSSAI-LD-2020", "VITAL-4-ED05-2024"]
+    },
+    "egg": {
+      "label": "Egg",
+      "fssai_mandatory": true,
+      "vital_4_ed05_mg_protein": 2.0,
+      "aliases": [
+        "egg", "eggs", "egg powder", "egg white", "egg yolk", "albumin",
+        "albumen", "ovalbumin", "lysozyme", "anda", "mayonnaise"
+      ],
+      "source_ids": ["FSSAI-LD-2020", "VITAL-4-ED05-2024"]
+    },
+    "soy": {
+      "label": "Soy / Soybean",
+      "fssai_mandatory": true,
+      "vital_4_ed05_mg_protein": 10.0,
+      "aliases": [
+        "soy", "soya", "soybean", "soybeans", "soy lecithin", "soya lecithin",
+        "soy sauce", "soy protein", "tofu", "edamame", "miso", "tempeh",
+        "textured vegetable protein", "tvp", "soy flour"
+      ],
+      "source_ids": ["FSSAI-LD-2020", "VITAL-4-ED05-2024"]
+    },
+    "fish": {
+      "label": "Fish",
+      "fssai_mandatory": true,
+      "vital_4_ed05_mg_protein": 5.0,
+      "aliases": [
+        "fish", "fish sauce", "anchovy", "anchovies", "cod", "salmon", "tuna",
+        "sardine", "mackerel", "machli", "surimi", "fish oil"
+      ],
+      "source_ids": ["FSSAI-LD-2020", "VITAL-4-ED05-2024"]
+    },
+    "crustaceans": {
+      "label": "Crustaceans / Shellfish",
+      "fssai_mandatory": true,
+      "vital_4_ed05_mg_protein": 200.0,
+      "aliases": [
+        "shrimp", "prawn", "prawns", "crab", "lobster", "krill", "jhinga",
+        "crustacean", "crustaceans"
+      ],
+      "source_ids": ["FSSAI-LD-2020", "VITAL-4-ED05-2024"]
+    },
+    "sulphite": {
+      "label": "Sulphites (>=10 mg/kg)",
+      "fssai_mandatory": true,
+      "vital_4_ed05_mg_protein": null,
+      "aliases": [
+        "sulphite", "sulfite", "sulphites", "sulfites", "sulphur dioxide",
+        "sulfur dioxide", "sodium metabisulphite", "sodium metabisulfite",
+        "potassium metabisulphite", "potassium metabisulfite", "ins 220", "e220",
+        "ins 221", "e221", "ins 222", "e222", "ins 223", "e223", "ins 224", "e224",
+        "ins 228", "e228"
+      ],
+      "source_ids": ["FSSAI-LD-2020", "EU-REG-1169-2011"]
+    },
+    "celery": {
+      "label": "Celery",
+      "fssai_mandatory": false,
+      "vital_4_ed05_mg_protein": 1.0,
+      "aliases": ["celery", "celeriac", "celery seed", "celery salt", "ajwain leaf"],
+      "source_ids": ["EU-REG-1169-2011", "VITAL-4-ED05-2024"]
+    },
+    "lupin": {
+      "label": "Lupin",
+      "fssai_mandatory": false,
+      "vital_4_ed05_mg_protein": 10.0,
+      "aliases": ["lupin", "lupine", "lupin flour", "lupinus"],
+      "source_ids": ["EU-REG-1169-2011", "VITAL-4-ED05-2024"]
+    },
+    "mollusc": {
+      "label": "Molluscs",
+      "fssai_mandatory": false,
+      "vital_4_ed05_mg_protein": 20.0,
+      "aliases": ["mollusc", "molluscs", "mollusk", "squid", "calamari", "octopus", "mussel", "oyster", "clam", "scallop"],
+      "source_ids": ["EU-REG-1169-2011", "VITAL-4-ED05-2024"]
+    }
+  },
+  "additives": {
+    "INS 102": {
+      "e_code": "E102",
+      "name": "Tartrazine",
+      "aliases": ["tartrazine", "fd&c yellow 5", "yellow 5", "ins 102", "e102", "102"],
+      "function": "Synthetic colour",
+      "adi_mg_per_kg_bw": 10.0,
+      "status": "permitted_with_adi",
+      "severity": "caution",
+      "note": "JECFA/EFSA ADI 10 mg/kg bw/day. May cause sensitivity in aspirin-intolerant individuals.",
+      "source_ids": ["FSSAI-FA-2011", "EFSA-OPENFOODTOX"]
+    },
+    "INS 110": {
+      "e_code": "E110",
+      "name": "Sunset Yellow FCF",
+      "aliases": ["sunset yellow", "sunset yellow fcf", "fd&c yellow 6", "ins 110", "e110"],
+      "function": "Synthetic colour",
+      "adi_mg_per_kg_bw": 4.0,
+      "status": "permitted_with_adi",
+      "severity": "caution",
+      "note": "EFSA/JECFA ADI 4 mg/kg bw/day. EU requires hyperactivity advisory wording on labels.",
+      "source_ids": ["FSSAI-FA-2011", "EFSA-OPENFOODTOX"]
+    },
+    "INS 127": {
+      "e_code": "E127",
+      "name": "Erythrosine (FD&C Red No. 3)",
+      "aliases": ["erythrosine", "fd&c red no. 3", "fd&c red 3", "red 3", "red no. 3", "ins 127", "e127"],
+      "function": "Synthetic colour",
+      "adi_mg_per_kg_bw": 0.1,
+      "status": "revoked_us_fda",
+      "severity": "avoid",
+      "ban_note": "US FDA revoked authorization for food on Jan 15, 2025 (21 CFR 74.303, Delaney Clause; food compliance deadline Jan 15, 2027). Male rat thyroid mechanism not demonstrated in humans, but listed as active revocation.",
+      "source_ids": ["US-FDA-RED3-2025", "EFSA-OPENFOODTOX", "FSSAI-FA-2011"]
+    },
+    "INS 171": {
+      "e_code": "E171",
+      "name": "Titanium Dioxide",
+      "aliases": ["titanium dioxide", "tio2", "ci 77891", "ins 171", "e171"],
+      "function": "Opacifier / white pigment",
+      "adi_mg_per_kg_bw": null,
+      "status": "banned_eu",
+      "severity": "avoid",
+      "ban_note": "Banned as a food additive in the EU under Commission Regulation (EU) 2022/63 after EFSA (2021) could not rule out genotoxicity concerns.",
+      "source_ids": ["EU-REG-2022-63-E171", "EFSA-E171-2021", "EFSA-OPENFOODTOX"]
+    },
+    "INS 211": {
+      "e_code": "E211",
+      "name": "Sodium Benzoate",
+      "aliases": ["sodium benzoate", "benzoate of soda", "ins 211", "e211"],
+      "function": "Preservative",
+      "adi_mg_per_kg_bw": 20.0,
+      "status": "permitted_with_adi",
+      "severity": "info",
+      "note": "JECFA 2021 group ADI 0-20 mg/kg bw/day as benzoic acid. Monitor sodium contribution and pairing with vitamin C.",
+      "source_ids": ["JECFA-BENZOATE-E211", "FSSAI-FA-2011"]
+    },
+    "INS 250": {
+      "e_code": "E250",
+      "name": "Sodium Nitrite",
+      "aliases": ["sodium nitrite", "curing salt", "ins 250", "e250"],
+      "function": "Preservative / colour fixative",
+      "adi_mg_per_kg_bw": 0.07,
+      "status": "permitted_low_adi",
+      "severity": "caution",
+      "note": "Very narrow JECFA ADI (0-0.07 mg/kg bw/day as nitrite ion). Commonly used in processed meats.",
+      "source_ids": ["JECFA-NITRITE-E250", "EFSA-OPENFOODTOX"]
+    },
+    "INS 338": {
+      "e_code": "E338",
+      "name": "Phosphoric Acid",
+      "aliases": ["phosphoric acid", "ins 338", "e338"],
+      "function": "Acidulant (inorganic phosphate)",
+      "adi_mg_per_kg_bw": 40.0,
+      "status": "phosphate_additive",
+      "severity": "caution",
+      "note": "Inorganic phosphate additive; nearly fully absorbed. Track closely in CKD.",
+      "source_ids": ["JECFA-PHOSPHATES-MTDI", "KDOQI-PHOS-2020"]
+    },
+    "INS 450": {
+      "e_code": "E450",
+      "name": "Diphosphates",
+      "aliases": ["diphosphate", "diphosphates", "pyrophosphate", "sodium acid pyrophosphate", "sapp", "ins 450", "ins 450i", "e450"],
+      "function": "Emulsifier / leavening (inorganic phosphate)",
+      "adi_mg_per_kg_bw": 40.0,
+      "status": "phosphate_additive",
+      "severity": "caution",
+      "note": "Inorganic phosphate additive contributing highly bioavailable phosphorus.",
+      "source_ids": ["JECFA-PHOSPHATES-MTDI", "KDOQI-PHOS-2020"]
+    },
+    "INS 451": {
+      "e_code": "E451",
+      "name": "Triphosphates",
+      "aliases": ["triphosphate", "triphosphates", "sodium tripolyphosphate", "stpp", "ins 451", "e451"],
+      "function": "Emulsifier / moisture retainer (inorganic phosphate)",
+      "adi_mg_per_kg_bw": 40.0,
+      "status": "phosphate_additive",
+      "severity": "caution",
+      "note": "Inorganic phosphate additive contributing highly bioavailable phosphorus.",
+      "source_ids": ["JECFA-PHOSPHATES-MTDI", "KDOQI-PHOS-2020"]
+    },
+    "INS 452": {
+      "e_code": "E452",
+      "name": "Polyphosphates",
+      "aliases": ["polyphosphate", "polyphosphates", "sodium hexametaphosphate", "ins 452", "e452"],
+      "function": "Emulsifier / stabilizer (inorganic phosphate)",
+      "adi_mg_per_kg_bw": 40.0,
+      "status": "phosphate_additive",
+      "severity": "caution",
+      "note": "Inorganic phosphate additive contributing highly bioavailable phosphorus.",
+      "source_ids": ["JECFA-PHOSPHATES-MTDI", "KDOQI-PHOS-2020"]
+    },
+    "INS 508": {
+      "e_code": "E508",
+      "name": "Potassium Chloride",
+      "aliases": ["potassium chloride", "potassium salt", "kcl", "salt substitute", "ins 508", "e508"],
+      "function": "Salt substitute / gelling agent",
+      "adi_mg_per_kg_bw": null,
+      "status": "ckd_raas_interaction",
+      "severity": "info",
+      "note": "Often used to lower sodium in snacks/soups. Hard hyperkalemia warning for CKD users on ACEi, ARB, or finerenone.",
+      "source_ids": ["KDIGO-CKD-2024", "FSSAI-FA-2011"]
+    },
+    "INS 621": {
+      "e_code": "E621",
+      "name": "Monosodium Glutamate (MSG)",
+      "aliases": ["monosodium glutamate", "msg", "ins 621", "e621"],
+      "function": "Flavour enhancer",
+      "adi_mg_per_kg_bw": 30.0,
+      "status": "permitted_with_adi",
+      "severity": "info",
+      "note": "EFSA group ADI 30 mg/kg bw/day as glutamic acid; contributes to total sodium.",
+      "source_ids": ["EFSA-OPENFOODTOX", "FSSAI-FA-2011"]
+    },
+    "INS 950": {
+      "e_code": "E950",
+      "name": "Acesulfame Potassium (Ace-K)",
+      "aliases": ["acesulfame potassium", "acesulfame k", "ace-k", "ins 950", "e950"],
+      "function": "Non-nutritive sweetener",
+      "adi_mg_per_kg_bw": 15.0,
+      "status": "permitted_with_adi",
+      "severity": "info",
+      "note": "EFSA 2025/JECFA ADI 15 mg/kg bw/day. Contains a small amount of potassium.",
+      "source_ids": ["EFSA-OPENFOODTOX", "FSSAI-SWEETENER-DECL"]
+    },
+    "INS 951": {
+      "e_code": "E951",
+      "name": "Aspartame",
+      "aliases": ["aspartame", "ins 951", "e951"],
+      "function": "Non-nutritive sweetener",
+      "adi_mg_per_kg_bw": 40.0,
+      "status": "iarc_2b_pku_gate",
+      "severity": "caution",
+      "note": "IARC Group 2B hazard (limited evidence); JECFA reaffirmed ADI 40 mg/kg bw/day. Hard AVOID for phenylketonuria (PKU).",
+      "source_ids": ["IARC-ASPARTAME-2023", "JECFA-ASPARTAME-2023", "PKU-ASPARTAME-PHE", "FSSAI-SWEETENER-DECL"]
+    },
+    "INS 955": {
+      "e_code": "E955",
+      "name": "Sucralose",
+      "aliases": ["sucralose", "ins 955", "e955"],
+      "function": "Non-nutritive sweetener",
+      "adi_mg_per_kg_bw": 15.0,
+      "status": "permitted_with_adi",
+      "severity": "info",
+      "note": "EFSA/JECFA ADI 15 mg/kg bw/day.",
+      "source_ids": ["EFSA-OPENFOODTOX", "FSSAI-SWEETENER-DECL"]
+    }
+  },
+  "fava_aliases": [
+    "fava bean", "fava beans", "faba bean", "faba beans", "vicia faba",
+    "broad bean", "broad beans", "fava protein", "faba bean protein",
+    "faba bean flour", "fava bean flour", "bakla", "horse bean"
+  ],
+  "celiac_thresholds": {
+    "gluten_free_ppm": 20,
+    "low_concern_mg_per_day": 10,
+    "mucosal_injury_mg_per_day": 50,
+    "source_ids": ["CODEX-CXS-118-1979", "CATASSI-CELIAC-2007"]
+  },
+  "raas_finerenone_meds": [
+    "acei", "ace_inhibitor", "arb", "finerenone", "ramipril", "enalapril",
+    "lisinopril", "losartan", "telmisartan", "valsartan", "olmesartan"
+  ]
+}
