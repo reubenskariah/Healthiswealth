@@ -1,48 +1,22 @@
 # Healthiswealth
 
-Personalized food-packet scanner grounded in verified primary food regulations and clinical nutrition guidelines.
+Personalized food-packet scanner built on a strict allowlist of official food regulations, clinical guidelines, and peer-reviewed toxicology sources.
 
-Set up your health profile once, scan a barcode or upload a back-of-pack photo, confirm the extracted label preview, and get a deterministic verdict (`OK IN MODERATION`, `CAUTION / LIMIT`, or `AVOID`) with exact reasons, safe portion bounds in grams and servings, and expandable source citations.
+Set up your health profile once, scan a barcode (Open Food Facts v3 with local SQLite cache) or upload a back-of-pack photo (client-side grayscale/contrast preprocessing + table OCR with amber `needs_review` highlights), confirm the label, and get a verdict (`OK IN MODERATION`, `CAUTION / LIMIT`, or `AVOID`) with reasons, safe portion limits, daily basket accumulation, side-by-side comparison, offline scan history, and expandable source citations.
 
 > **Non-Diagnostic Decision-Support Notice:** Healthiswealth provides educational, rule-based screening grounded in published food regulations and clinical nutrition guidelines. It does not diagnose disease, prescribe treatment, or replace advice from your doctor, registered dietitian, or allergist. Always verify the physical packet before eating.
 
-## Design rules
+## Key principles
 
-- **Deterministic clinical scoring only:** OCR extracts raw text into an editable preview. No LLM makes medical safety decisions or invents mg, ppm, or ADI values.
-- **Hard contraindications run before numeric scoring:**
-  - IgE allergens (with Indian regional aliases such as `til`/sesame, `rai`/`sarson`/mustard, `moongphali`/peanut, and `atta`/`maida`/`suji`/wheat) plus warnings for FSSAI mandatory allergen blind spots (`sesame`, `mustard`, `celery`, `lupin`, `mollusc`).
-  - PKU: hard `AVOID` on aspartame (`INS 951`).
-  - G6PD deficiency: hard `AVOID` on fava beans (`Vicia faba`).
-  - Celiac disease: hard `AVOID` on gluten or `>20 ppm`, plus 10-50 mg/day exposure tracking.
-  - Active bans and revocations: Titanium Dioxide (`E171` / EU 2022/63) and FD&C Red No. 3 (`E127` / US FDA Jan 2025 revocation).
-  - CKD + ACEi/ARB/finerenone: hyperkalemia gate on potassium chloride (`INS 508`).
-- **Honest handling of missing data:**
-  - Missing body weight falls back to ICMR-NIN 2020 adult reference weights (65 kg male, 55 kg female) with a visible note.
-  - Declared restrictive nutrients show point plus range values reflecting the FSSAI `-10%` shelf-life floor (`0.90x`) and US FDA Class II conservative upper bound (`1.20x`).
-  - Undisclosed additive concentrations use ordered-simplex bounds from descending ingredient order with explicit uncertainty flags.
-
-## Project structure
-
-```text
-data/
-  manifest.jsonl         # 39-record verified seed corpus
-  strata_meta.json       # Target 300 / seed 39 / gap 261 stratum metadata
-  rules_db.json          # Versioned deterministic clinical & regulatory rules
-  quarantine.jsonl       # Quarantined candidates / retractions
-data_pipeline/
-  harvest.py             # Async rate-limited multi-source harvester
-scripts/
-  validate_manifest.py   # Schema, null handling, retraction, and math checks
-engine/
-  main.py                # FastAPI endpoints
-  scorer.py              # Deterministic rules & tolerance engine
-  openfoodfacts.py       # Barcode lookup & normalization
-  ocr.py                 # Plug-in OCR interface (Tesseract / PaddleOCR / EasyOCR)
-tests/
-  test_scorer.py         # Unit tests (unittest + pytest compatible)
-web/
-  src/                   # 3-screen React + Vite + Tailwind CSS UI
-```
+- **Strict source-trust policy (`data/trusted_domains.json`):** Only allowlisted official regulatory agencies, peer-reviewed APIs (`>=2` cross-API verification across Crossref, PubMed, OpenAlex), and chemical/barcode registries enter `data/manifest.jsonl`. Blogs, news aggregators, ResearchGate mirrors, preprints, and retracted papers are quarantined to `data/quarantine.jsonl`.
+- **No LLM safety judgments:** Vision/OCR extracts text and table geometry only. Hard clinical/regulatory gates run deterministically BEFORE the advisory monotonic gradient-boosted model (`xgboost` when installed, `lightgbm`, or built-in scikit-learn `HistGradientBoostingClassifier` with monotonic constraints).
+- **Hard gates run first:**
+  - IgE allergens (including Indian aliases: `maida`/`atta`/`suji`, `til`/`ellu`, `rai`/`sarson`, `moongphali`) plus FSSAI blind-spot warnings for sesame, mustard, celery, lupin, and molluscs.
+  - PKU (`INS 951` aspartame), G6PD deficiency (`Vicia faba` / fava beans), celiac (`>20 ppm` / `10-50 mg/day` exposure tracking).
+  - Active bans/revocations (`E171` titanium dioxide EU 2022/63; `E127` FD&C Red No. 3 US FDA Jan 2025).
+  - `vanaspati` / partially hydrogenated oils (industrial trans fat risk).
+  - CKD + ACEi/ARB/finerenone hyperkalemia gate on `INS 508` potassium salts.
+- **Honest uncertainty:** Missing body weight falls back to ICMR-NIN 2020 reference weights (65 kg male, 55 kg female). Unprinted nutrition cells remain `null` (never `0`). Nutrient ranges reflect FSSAI `-10%` shelf-life floor (`0.90x`) to US FDA Class II upper bound (`1.20x`). Undisclosed additive amounts use mass-conserving ordered-simplex sampling.
 
 ## Corpus summary
 
@@ -55,57 +29,42 @@ web/
 | `label_tolerances_databases` | 50 | 6 | 44 |
 | **Total** | **300** | **39** | **261** |
 
-## Local setup
+## API endpoints
 
-### 1. Backend (FastAPI)
+- `GET /health`
+- `GET /api/corpus/summary`
+- `GET /api/model/info`
+- `POST /api/barcode/{code}` (Open Food Facts v3 + SQLite cache + OCR fallback flag)
+- `POST /api/ocr/extract` (text OCR preview)
+- `POST /api/ocr/extract-table` (structured table cells, bbox, legibility notes, sanity validation)
+- `POST /api/scan/analyze` (hard gates, tolerance bands, simplex bounds, VITAL 4.0 HQ, monotonic ML score, citations)
+- `POST /api/basket/analyze` (cumulative daily budget across multiple packets + swap suggestions)
 
-```bash
-python -m venv .venv
-# Windows: .venv\Scripts\activate
-# macOS/Linux: source .venv/bin/activate
-pip install -r engine/requirements.txt
+## Local run (PowerShell)
 
-# Validate corpus and run tests
-python scripts/validate_manifest.py
-python -m unittest discover -s tests -v
-
-# Start API server
+**Terminal 1: Backend**
+```powershell
+cd D:\projects\Healthiswealth
 uvicorn engine.main:app --reload --port 8000
 ```
 
-API endpoints:
-- `GET /health`
-- `GET /api/corpus/summary`
-- `POST /api/barcode/{code}`
-- `POST /api/ocr/extract`
-- `POST /api/scan/analyze`
-
-### 2. Frontend (React + Vite)
-
-```bash
-cd web
-npm install
+**Terminal 2: Frontend**
+```powershell
+cd D:\projects\Healthiswealth\web
 npm run dev
 ```
+Open `http://localhost:5173`.
 
-Open `http://localhost:5173`. Vite proxies `/api` and `/health` to `http://127.0.0.1:8000`.
+## Tests & corpus validation
 
-### 3. Docker Compose
+```powershell
+python scripts/validate_manifest.py
+python -m unittest discover -s tests -v
+cd web; npm run build
+```
 
-```bash
+Docker Compose:
+```powershell
 docker compose up --build
 ```
-
 Frontend runs at `http://localhost:4173`, API at `http://localhost:8000`.
-
-### 4. Corpus Harvester (optional)
-
-```bash
-python data_pipeline/harvest.py --dry-run --max-per-source 2
-```
-
-Queries PubMed E-utilities, Europe PMC, Crossref REST API (retraction screening), OpenAlex, JECFA, EFSA OpenFoodTox, and Open Food Facts (India subset). Records with failed DOI/URL verification or retraction notices are written to `data/quarantine.jsonl`.
-
-## License
-
-Code is intended for public educational and research use. External food data from Open Food Facts is subject to the Open Database License (ODbL).

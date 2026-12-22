@@ -1,8 +1,10 @@
 import type {
   AnalysisResponse,
   BarcodeLookupResponse,
+  BasketAnalyzeResponse,
+  BasketItem,
   ConfirmedLabel,
-  OcrExtractResponse,
+  TableExtractResponse,
   UserProfile,
 } from "./types";
 
@@ -18,16 +20,16 @@ export async function lookupBarcode(code: string): Promise<BarcodeLookupResponse
   return resp.json();
 }
 
-export async function extractOcrFromImage(file: File): Promise<OcrExtractResponse> {
+export async function extractOcrTable(file: File | Blob): Promise<TableExtractResponse> {
   const form = new FormData();
-  form.append("file", file);
-  const resp = await fetch(`${API_BASE}/api/ocr/extract`, {
+  form.append("file", file, "label.jpg");
+  const resp = await fetch(`${API_BASE}/api/ocr/extract-table`, {
     method: "POST",
     body: form,
   });
   if (!resp.ok) {
     const detail = await resp.text();
-    throw new Error(detail || `OCR request failed (${resp.status})`);
+    throw new Error(detail || `Table OCR request failed (${resp.status})`);
   }
   return resp.json();
 }
@@ -44,6 +46,22 @@ export async function analyzeScan(
   if (!resp.ok) {
     const detail = await resp.text();
     throw new Error(detail || `Analysis failed (${resp.status})`);
+  }
+  return resp.json();
+}
+
+export async function analyzeBasket(
+  profile: UserProfile,
+  items: BasketItem[]
+): Promise<BasketAnalyzeResponse> {
+  const resp = await fetch(`${API_BASE}/api/basket/analyze`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ profile, items }),
+  });
+  if (!resp.ok) {
+    const detail = await resp.text();
+    throw new Error(detail || `Basket analysis failed (${resp.status})`);
   }
   return resp.json();
 }

@@ -1,9 +1,10 @@
 import { Html5Qrcode } from "html5-qrcode";
-import { Barcode, Camera, CheckCircle2, FileImage, Loader2, X } from "lucide-react";
+import { AlertCircle, Barcode, Camera, CheckCircle2, FileImage, Loader2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { extractOcrFromImage, lookupBarcode } from "../api";
+import { extractOcrTable, lookupBarcode } from "../api";
 import { SAMPLE_LABELS } from "../constants";
-import type { ConfirmedLabel, NutritionPer100g } from "../types";
+import type { ConfirmedLabel, NutritionPer100g, TableExtractResponse } from "../types";
+import { preprocessImageForOcr } from "../utils/imagePreprocess";
 
 interface ScanScreenProps {
   label: ConfirmedLabel;
@@ -30,6 +31,8 @@ export function ScanScreen({ label, onLabelChange, onAnalyze, analyzing }: ScanS
   const [barcodeInput, setBarcodeInput] = useState(label.barcode ?? "");
   const [scannerOpen, setScannerOpen] = useState(false);
   const [busyMessage, setBusyMessage] = useState<string | null>(null);
+  const [enhancePhoto, setEnhancePhoto] = useState(true);
+  const [ocrMeta, setOcrMeta] = useState<TableExtractResponse | null>(null);
   const [statusNote, setStatusNote] = useState<{ kind: "ok" | "warn"; text: string } | null>(null);
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -39,9 +42,7 @@ export function ScanScreen({ label, onLabelChange, onAnalyze, analyzing }: ScanS
     scannerRef.current = null;
     if (inst) {
       try {
-        if (inst.isScanning) {
-          await inst.stop();
-        }
+        if (inst.isScanning) await inst.stop();
         inst.clear();
       } catch {
         // Ignore teardown errors
@@ -59,21 +60,29 @@ export function ScanScreen({ label, onLabelChange, onAnalyze, analyzing }: ScanS
   const handleBarcodeSearch = async (codeToFetch?: string) => {
     const code = (codeToFetch ?? barcodeInput).trim();
     if (!code) return;
-    setBusyMessage("Looking up barcode in Open Food Facts...");
+    setBusyMessage("Looking up barcode in Open Food Facts v3 (cached)...");
     setStatusNote(null);
+    setOcrMeta(null);
     try {
       const res = await lookupBarcode(code);
       if (res.found && res.label) {
         onLabelChange(res.label);
         setBarcodeInput(res.barcode);
-        setStatusNote({ kind: "ok", text: res.message });
+        setStatusNote({
+          kind: "ok",
+          text: `${res.message}${res.cache_hit ? " (cache hit)" : ""}`,
+        });
       } else {
         setStatusNote({ kind: "warn", text: res.message });
+        if (res.fallback_to_ocr) {
+          // Keep photo OCR button prominent and ready
+          fileInputRef.current?.focus();
+        }
       }
     } catch (err) {
       setStatusNote({
         kind: "warn",
-        text: err instanceof Error ? err.message : "Could not reach barcode API.",
+        text: err instanceof Error ? err.message : "Barcode lookup failed. Use Photo OCR instead.",
       });
     } finally {
       setBusyMessage(null);
@@ -95,46 +104,71 @@ export function ScanScreen({ label, onLabelChange, onAnalyze, analyzing }: ScanS
             setBarcodeInput(decodedText);
             await handleBarcodeSearch(decodedText);
           },
-          () => {
-            // Ignore per-frame decode misses
-          }
+          () => {}
         );
       } catch {
         setScannerOpen(false);
         setStatusNote({
           kind: "warn",
-          text: "Camera access was unavailable. Enter the barcode digits or upload a packet photo.",
+          text: "Camera unavailable. Enter barcode digits or upload a packet photo.",
         });
       }
     }, 60);
   };
 
   const handlePhotoUpload = async (file: File) => {
-    setBusyMessage("Extracting raw label text (OCR only, no AI safety judgment)...");
+    setBusyMessage(
+      enhancePhoto
+        ? "Applying grayscale + contrast preprocessing and extracting nutrition table..."
+        : "Extracting nutrition table (OCR only, no AI safety judgment)..."
+    );
     setStatusNote(null);
     try {
-      const res = await extractOcrFromImage(file);
+      const payloadBlob = enhancePhoto ? await preprocessImageForOcr(file) : file;
+      const table = await extractOcrTable(payloadBlob);
+      setOcrMeta(table);
+
+      const nextNutrition: NutritionPer100g = { ...label.nutrition_per_100g };
+      for (const cell of table.nutrients) {
+        if (cell.key in nextNutrition) {
+          nextNutrition[cell.key as keyof NutritionPer100g] = cell.value_per_100g;
+        }
+      }
+
       onLabelChange({
-        ...res.label,
-        product_name: label.product_name || res.label.product_name,
+        ...label,
+        product_name: label.product_name || "Scanned Packet (Verify Fields)",
+        serving_size_g: table.serving_size_g ?? label.serving_size_g,
+        ingredients_text: table.ingredients_text || label.ingredients_text,
+        allergen_declaration_text: table.allergen_statement || label.allergen_declaration_text,
+        nutrition_per_100g: nextNutrition,
+        source: "ocr",
       });
-      if (res.warnings.length > 0) {
-        setStatusNote({ kind: "warn", text: res.warnings.join(" ") });
+
+      if (table.validation.needs_review) {
+        setStatusNote({
+          kind: "warn",
+          text: "Extracted table has cells highlighted in amber that need review against the physical pack.",
+        });
       } else {
         setStatusNote({
           kind: "ok",
-          text: `Extracted via ${res.backend_used}. Verify every field against the packet before checking.`,
+          text: `Extracted via ${table.backend_used}. Table detected: ${table.table_detected ? "yes" : "partial"}. Confirm before checking.`,
         });
       }
     } catch (err) {
       setStatusNote({
         kind: "warn",
-        text: err instanceof Error ? err.message : "OCR extraction failed.",
+        text: err instanceof Error ? err.message : "Table OCR failed.",
       });
     } finally {
       setBusyMessage(null);
     }
   };
+
+  const reviewCellMap = new Map(
+    (ocrMeta?.nutrients ?? []).map((cell) => [cell.key, cell])
+  );
 
   const updateNutrient = (key: keyof NutritionPer100g, raw: string) => {
     onLabelChange({
@@ -153,8 +187,8 @@ export function ScanScreen({ label, onLabelChange, onAnalyze, analyzing }: ScanS
           Scan & confirm packet
         </h1>
         <p className="text-sm text-muted">
-          Scan a barcode, upload a back-of-pack photo for OCR text extraction, or pick a sample.
-          Confirm the fields below before running the deterministic check.
+          Scan a barcode (Open Food Facts v3 with local SQLite cache), upload a back-of-pack photo
+          for nutrition-table OCR, or pick a sample. Unprinted cells stay blank (never assumed 0).
         </p>
       </div>
 
@@ -170,7 +204,7 @@ export function ScanScreen({ label, onLabelChange, onAnalyze, analyzing }: ScanS
               onKeyDown={(e) => {
                 if (e.key === "Enter") void handleBarcodeSearch();
               }}
-              placeholder="Enter barcode digits (e.g., 8901058851298)"
+              placeholder="Barcode digits (e.g., 8901058851298)"
               className="tabular flex-1 rounded-md border border-line bg-paper/40 px-3 py-2 text-sm text-ink focus:border-ink focus:outline-none"
             />
             <button
@@ -218,6 +252,16 @@ export function ScanScreen({ label, onLabelChange, onAnalyze, analyzing }: ScanS
           </div>
         </div>
 
+        <label className="inline-flex items-center gap-2 text-xs text-muted cursor-pointer">
+          <input
+            type="checkbox"
+            checked={enhancePhoto}
+            onChange={(e) => setEnhancePhoto(e.target.checked)}
+            className="h-3.5 w-3.5 accent-ink"
+          />
+          <span>Apply client-side grayscale + contrast enhancement before OCR</span>
+        </label>
+
         {scannerOpen && (
           <div className="overflow-hidden rounded-md border border-line bg-ink/5">
             <div id="barcode-reader" className="w-full" />
@@ -243,9 +287,16 @@ export function ScanScreen({ label, onLabelChange, onAnalyze, analyzing }: ScanS
           </div>
         )}
 
-        {/* Quick sample chips */}
+        {ocrMeta && ocrMeta.legibility_notes.length > 0 && (
+          <ul className="space-y-1 rounded-md border border-line bg-paper/60 px-3 py-2 text-xs text-muted">
+            {ocrMeta.legibility_notes.map((n, idx) => (
+              <li key={idx}>• {n}</li>
+            ))}
+          </ul>
+        )}
+
         <div className="pt-1">
-          <span className="mr-2 text-xs text-muted">Or load a sample packet:</span>
+          <span className="text-xs text-muted">Or load a sample packet:</span>
           <div className="mt-2 flex flex-wrap gap-2">
             {SAMPLE_LABELS.map((sample) => (
               <button
@@ -253,6 +304,7 @@ export function ScanScreen({ label, onLabelChange, onAnalyze, analyzing }: ScanS
                 type="button"
                 onClick={() => {
                   onLabelChange(sample.label);
+                  setOcrMeta(null);
                   setBarcodeInput(sample.label.barcode ?? "");
                   setStatusNote({
                     kind: "ok",
@@ -270,13 +322,20 @@ export function ScanScreen({ label, onLabelChange, onAnalyze, analyzing }: ScanS
 
       {/* Editable review form */}
       <div className="rounded-lg border border-line bg-surface p-5 sm:p-6 space-y-5">
-        <div className="flex items-center justify-between gap-2 border-b border-line pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
           <h2 className="text-xs font-medium uppercase tracking-wide text-muted">
             Editable label preview (verify before checking)
           </h2>
-          <span className="rounded border border-line px-2 py-0.5 text-[11px] uppercase tracking-wide text-muted">
-            {label.source}
-          </span>
+          <div className="flex items-center gap-2">
+            {ocrMeta && (
+              <span className="rounded border border-line px-2 py-0.5 text-[11px] text-muted">
+                Columns: {ocrMeta.columns_present.join(", ")}
+              </span>
+            )}
+            <span className="rounded border border-line px-2 py-0.5 text-[11px] uppercase tracking-wide text-muted">
+              {label.source}
+            </span>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -312,13 +371,13 @@ export function ScanScreen({ label, onLabelChange, onAnalyze, analyzing }: ScanS
 
         <label className="block space-y-1">
           <span className="text-xs text-muted">
-            Ingredients list (descending order as printed on pack)
+            Ingredients list (supports nested FSSAI compound ingredients in brackets)
           </span>
           <textarea
             rows={3}
             value={label.ingredients_text}
             onChange={(e) => onLabelChange({ ...label, ingredients_text: e.target.value })}
-            placeholder="Wheat flour (atta), palm oil, iodized salt, spices, acidity regulator (INS 330)..."
+            placeholder="Wheat flour (atta), palm oil, Seasoning [Spices (turmeric, cumin), INS 621]..."
             className="w-full rounded-md border border-line bg-paper/40 px-3 py-2 text-sm text-ink focus:border-ink focus:outline-none"
           />
         </label>
@@ -338,32 +397,52 @@ export function ScanScreen({ label, onLabelChange, onAnalyze, analyzing }: ScanS
 
         <div className="space-y-2.5">
           <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
-            Nutrition per 100 g (leave blank if omitted on pack)
+            Nutrition per 100 g (amber = needs review, blank = not printed)
           </h3>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-            {NUTRITION_FIELDS.map((field) => (
-              <label key={field.key} className="block space-y-1">
-                <span className="text-xs text-muted">
-                  {field.label} ({field.unit})
-                </span>
-                <input
-                  type="number"
-                  min={0}
-                  step="any"
-                  value={label.nutrition_per_100g[field.key] ?? ""}
-                  onChange={(e) => updateNutrient(field.key, e.target.value)}
-                  placeholder="N/A"
-                  className="tabular w-full rounded-md border border-line bg-paper/40 px-2.5 py-1.5 text-sm text-ink focus:border-ink focus:outline-none"
-                />
-              </label>
-            ))}
+            {NUTRITION_FIELDS.map((field) => {
+              const meta = reviewCellMap.get(field.key);
+              const needsReview = Boolean(meta?.needs_review);
+              const isDerived = Boolean(meta?.derived);
+              return (
+                <label key={field.key} className="block space-y-1">
+                  <span className="flex items-center justify-between gap-1 text-xs text-muted">
+                    <span>
+                      {field.label} ({field.unit})
+                    </span>
+                    {isDerived && (
+                      <span className="rounded bg-paper px-1 text-[10px] text-ink">derived</span>
+                    )}
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    value={label.nutrition_per_100g[field.key] ?? ""}
+                    onChange={(e) => updateNutrient(field.key, e.target.value)}
+                    placeholder="null"
+                    className={`tabular w-full rounded-md border px-2.5 py-1.5 text-sm text-ink focus:outline-none ${
+                      needsReview
+                        ? "border-limit-border bg-limit-bg/70 focus:border-limit-fg"
+                        : "border-line bg-paper/40 focus:border-ink"
+                    }`}
+                  />
+                  {needsReview && meta?.review_reason && (
+                    <span className="flex items-start gap-1 text-[10px] leading-tight text-limit-fg">
+                      <AlertCircle className="mt-0.5 h-3 w-3 shrink-0" />
+                      <span>{meta.review_reason}</span>
+                    </span>
+                  )}
+                </label>
+              );
+            })}
           </div>
         </div>
       </div>
 
       <div className="flex flex-col-reverse items-stretch justify-between gap-3 sm:flex-row sm:items-center">
         <p className="text-xs text-muted">
-          No LLM makes the safety decision. Rules execute deterministically on the confirmed label.
+          Hard contraindications execute before any ML score. Confirm fields against the physical packet.
         </p>
         <button
           type="button"

@@ -29,6 +29,7 @@ export interface ConfirmedLabel {
   product_name: string;
   brand?: string | null;
   barcode?: string | null;
+  food_category?: string | null;
   serving_size_g: number;
   ingredients_text: string;
   allergen_declaration_text: string;
@@ -39,7 +40,7 @@ export interface ConfirmedLabel {
 
 export interface HardGate {
   code: string;
-  category: "allergen" | "metabolic" | "celiac" | "ban" | "interaction";
+  category: "allergen" | "metabolic" | "celiac" | "ban" | "interaction" | "trans_fat";
   severity: "avoid" | "caution";
   title: string;
   matched_terms: string[];
@@ -74,7 +75,9 @@ export interface AdditiveFlag {
   status: string;
   severity: "info" | "caution" | "avoid";
   ingredient_rank: number | null;
+  nesting_depth?: number;
   estimated_weight_pct_low: number | null;
+  estimated_weight_pct_median?: number | null;
   estimated_weight_pct_high: number | null;
   adi_mg_per_kg_bw: number | null;
   adi_mg_per_day_for_user: number | null;
@@ -84,6 +87,24 @@ export interface AdditiveFlag {
   uncertainty_note: string;
   note: string;
   source_ids: string[];
+}
+
+export interface AllergenHazardQuotient {
+  allergen: string;
+  ed05_mg_protein: number | null;
+  estimated_mg_protein_upper: number | null;
+  hazard_quotient: number | null;
+  note: string;
+  source_ids: string[];
+}
+
+export interface StructuredExplanation {
+  factor: string;
+  measured_value: string;
+  user_limit: string;
+  remaining_budget_pct: number | null;
+  source_ref: string;
+  explanation: string;
 }
 
 export interface SafePortion {
@@ -115,11 +136,18 @@ export interface AnalysisResponse {
   weight_fallback_used: boolean;
   weight_fallback_note?: string | null;
   tolerance_summary: string;
+  jurisdiction_tolerance_source: string;
   hard_gates: HardGate[];
   nutrient_flags: NutrientFlag[];
   additive_flags: AdditiveFlag[];
+  allergen_hazard_quotients: AllergenHazardQuotient[];
+  explanations: StructuredExplanation[];
   safe_portion: SafePortion | null;
   celiac_exposure_mg_per_serving: number | null;
+  ml_risk_score: number | null;
+  ml_risk_band: "low" | "moderate" | "high" | "blocked" | null;
+  ml_model_backend: string | null;
+  parsed_ingredient_count: number;
   precedence_notes: string[];
   evidence: EvidenceCitation[];
   non_diagnostic_notice: string;
@@ -132,11 +160,85 @@ export interface BarcodeLookupResponse {
   label: ConfirmedLabel | null;
   message: string;
   data_source: string;
+  cache_hit: boolean;
+  fallback_to_ocr: boolean;
 }
 
-export interface OcrExtractResponse {
+export interface ExtractedNutrientCell {
+  key: string;
+  label: string;
+  value_per_100g: number | null;
+  value_per_serving: number | null;
+  unit: string;
+  derived: boolean;
+  needs_review: boolean;
+  review_reason: string | null;
+}
+
+export interface TableValidationIssue {
+  field: string;
+  severity: string;
+  message: string;
+}
+
+export interface TableExtractResponse {
   backend_used: string;
+  table_detected: boolean;
+  bbox: { x: number; y: number; width: number; height: number } | null;
+  serving_size_g: number | null;
+  columns_present: string[];
+  nutrients: ExtractedNutrientCell[];
+  ingredients_text: string;
+  allergen_statement: string;
+  legibility_notes: string[];
+  validation: {
+    valid: boolean;
+    needs_review: boolean;
+    issues: TableValidationIssue[];
+    derived_fields: string[];
+    computed_kcal: number | null;
+  };
   raw_text: string;
+}
+
+export interface BasketItem {
   label: ConfirmedLabel;
-  warnings: string[];
+  grams: number;
+}
+
+export interface BasketNutrientTotal {
+  nutrient: string;
+  label: string;
+  unit: string;
+  total_point: number;
+  total_low: number;
+  total_high: number;
+  daily_budget: number;
+  pct_budget_low: number;
+  pct_budget_high: number;
+  status: "ok" | "caution" | "high";
+  direction: "limit_max" | "target_min";
+}
+
+export interface BasketSwapSuggestion {
+  product_name: string;
+  limiting_nutrient: string;
+  suggestion: string;
+}
+
+export interface BasketAnalyzeResponse {
+  overall_verdict: Verdict;
+  item_count: number;
+  hard_gates: HardGate[];
+  nutrient_totals: BasketNutrientTotal[];
+  swap_suggestions: BasketSwapSuggestion[];
+  non_diagnostic_notice: string;
+  rules_version: string;
+}
+
+export interface ScanHistoryEntry {
+  id: string;
+  scanned_at: string;
+  label: ConfirmedLabel;
+  result: AnalysisResponse;
 }
