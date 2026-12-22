@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import os
 
+from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+
+load_dotenv()
 
 from engine.data_loader import load_manifest_index, load_rules_db, load_strata_meta
 from engine.models import (
@@ -94,7 +97,7 @@ async def ocr_extract_table(file: UploadFile = File(...)) -> TableExtractRespons
     image_bytes = await file.read()
     if len(image_bytes) > 10 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Image exceeds 10 MB limit.")
-    return extract_table_from_image(image_bytes)
+    return extract_table_from_image(image_bytes, mime_type=file.content_type)
 
 
 @app.post("/api/scan/analyze", response_model=AnalysisResponse)

@@ -171,6 +171,7 @@ export interface ExtractedNutrientCell {
   value_per_serving: number | null;
   unit: string;
   derived: boolean;
+  confidence?: number | null;
   needs_review: boolean;
   review_reason: string | null;
 }
@@ -183,6 +184,7 @@ export interface TableValidationIssue {
 
 export interface TableExtractResponse {
   backend_used: string;
+  extraction_source: string;
   table_detected: boolean;
   bbox: { x: number; y: number; width: number; height: number } | null;
   serving_size_g: number | null;

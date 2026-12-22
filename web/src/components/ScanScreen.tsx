@@ -2,7 +2,7 @@ import { Html5Qrcode } from "html5-qrcode";
 import { AlertCircle, Barcode, Camera, CheckCircle2, FileImage, Loader2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { extractOcrTable, lookupBarcode } from "../api";
-import { SAMPLE_LABELS } from "../constants";
+import { EMPTY_LABEL, SAMPLE_LABELS } from "../constants";
 import type { ConfirmedLabel, NutritionPer100g, TableExtractResponse } from "../types";
 import { preprocessImageForOcr } from "../utils/imagePreprocess";
 
@@ -31,7 +31,7 @@ export function ScanScreen({ label, onLabelChange, onAnalyze, analyzing }: ScanS
   const [barcodeInput, setBarcodeInput] = useState(label.barcode ?? "");
   const [scannerOpen, setScannerOpen] = useState(false);
   const [busyMessage, setBusyMessage] = useState<string | null>(null);
-  const [enhancePhoto, setEnhancePhoto] = useState(true);
+  const [enhancePhoto, setEnhancePhoto] = useState(false);
   const [ocrMeta, setOcrMeta] = useState<TableExtractResponse | null>(null);
   const [statusNote, setStatusNote] = useState<{ kind: "ok" | "warn"; text: string } | null>(null);
   const scannerRef = useRef<Html5Qrcode | null>(null);
@@ -128,32 +128,50 @@ export function ScanScreen({ label, onLabelChange, onAnalyze, analyzing }: ScanS
       const table = await extractOcrTable(payloadBlob);
       setOcrMeta(table);
 
-      const nextNutrition: NutritionPer100g = { ...label.nutrition_per_100g };
-      for (const cell of table.nutrients) {
-        if (cell.key in nextNutrition) {
-          nextNutrition[cell.key as keyof NutritionPer100g] = cell.value_per_100g;
+      const hasExtractedNutrients = table.nutrients.some(
+        (c) => c.value_per_100g !== null || c.value_per_serving !== null
+      );
+      const hasExtractedText =
+        table.ingredients_text.trim().length > 0 ||
+        table.allergen_statement.trim().length > 0 ||
+        table.serving_size_g !== null;
+
+      if (hasExtractedNutrients || hasExtractedText) {
+        // Overwrite completely so stale sample text/numbers never stay behind silently.
+        const freshNutrition: NutritionPer100g = { ...EMPTY_LABEL.nutrition_per_100g };
+        for (const cell of table.nutrients) {
+          if (cell.key in freshNutrition) {
+            freshNutrition[cell.key as keyof NutritionPer100g] = cell.value_per_100g;
+          }
         }
+        onLabelChange({
+          product_name: "Scanned Packet (Verify Fields)",
+          brand: null,
+          barcode: null,
+          food_category: null,
+          serving_size_g: table.serving_size_g ?? 30,
+          ingredients_text: table.ingredients_text,
+          allergen_declaration_text: table.allergen_statement,
+          nutrition_per_100g: freshNutrition,
+          source: "ocr",
+        });
       }
 
-      onLabelChange({
-        ...label,
-        product_name: label.product_name || "Scanned Packet (Verify Fields)",
-        serving_size_g: table.serving_size_g ?? label.serving_size_g,
-        ingredients_text: table.ingredients_text || label.ingredients_text,
-        allergen_declaration_text: table.allergen_statement || label.allergen_declaration_text,
-        nutrition_per_100g: nextNutrition,
-        source: "ocr",
-      });
-
+      const extractor = table.extraction_source || table.backend_used;
       if (table.validation.needs_review) {
         setStatusNote({
           kind: "warn",
-          text: "Extracted table has cells highlighted in amber that need review against the physical pack.",
+          text: `Extracted via ${extractor}. Amber-highlighted cells need review against the physical pack.`,
+        });
+      } else if (hasExtractedNutrients || hasExtractedText) {
+        setStatusNote({
+          kind: "ok",
+          text: `Extracted via ${extractor}. Table detected: ${table.table_detected ? "yes" : "partial"}. Blank fields were unprinted; verify before checking.`,
         });
       } else {
         setStatusNote({
-          kind: "ok",
-          text: `Extracted via ${table.backend_used}. Table detected: ${table.table_detected ? "yes" : "partial"}. Confirm before checking.`,
+          kind: "warn",
+          text: `Extractor (${extractor}) found no readable table values. Retake in brighter light or fill the fields manually.`,
         });
       }
     } catch (err) {
@@ -259,7 +277,7 @@ export function ScanScreen({ label, onLabelChange, onAnalyze, analyzing }: ScanS
             onChange={(e) => setEnhancePhoto(e.target.checked)}
             className="h-3.5 w-3.5 accent-ink"
           />
-          <span>Apply client-side grayscale + contrast enhancement before OCR</span>
+          <span>Apply grayscale + contrast filter (optional; turn off for color Gemini Vision)</span>
         </label>
 
         {scannerOpen && (
@@ -326,11 +344,16 @@ export function ScanScreen({ label, onLabelChange, onAnalyze, analyzing }: ScanS
           <h2 className="text-xs font-medium uppercase tracking-wide text-muted">
             Editable label preview (verify before checking)
           </h2>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {ocrMeta && (
-              <span className="rounded border border-line px-2 py-0.5 text-[11px] text-muted">
-                Columns: {ocrMeta.columns_present.join(", ")}
-              </span>
+              <>
+                <span className="rounded border border-ink/25 bg-paper px-2 py-0.5 text-[11px] font-medium text-ink">
+                  Extractor: {ocrMeta.extraction_source || ocrMeta.backend_used}
+                </span>
+                <span className="rounded border border-line px-2 py-0.5 text-[11px] text-muted">
+                  Columns: {ocrMeta.columns_present.join(", ")}
+                </span>
+              </>
             )}
             <span className="rounded border border-line px-2 py-0.5 text-[11px] uppercase tracking-wide text-muted">
               {label.source}

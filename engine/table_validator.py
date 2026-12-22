@@ -31,6 +31,7 @@ class ExtractedNutrientCell(BaseModel):
     value_per_serving: Optional[float] = None
     unit: str
     derived: bool = False
+    confidence: Optional[float] = None
     needs_review: bool = False
     review_reason: Optional[str] = None
 
