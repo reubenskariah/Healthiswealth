@@ -1,0 +1,139 @@
+{
+  "schema_version": "1.0.0",
+  "updated_at": "2026-12-22",
+  "policy": "Strict allowlist enforced against data/trusted_domains.json",
+  "connectors": [
+    {
+      "id": "pubmed_eutils",
+      "domain": "eutils.ncbi.nlm.nih.gov",
+      "source_tier": "tier_2_peer_reviewed",
+      "jurisdiction": "GLOBAL",
+      "rate_limit_rps": 3.0,
+      "cache_ttl_hours": 168,
+      "effective_from": "2026-01-01",
+      "effective_to": null,
+      "verification_status": "configured"
+    },
+    {
+      "id": "europe_pmc",
+      "domain": "europepmc.org",
+      "source_tier": "tier_2_peer_reviewed",
+      "jurisdiction": "GLOBAL",
+      "rate_limit_rps": 2.0,
+      "cache_ttl_hours": 168,
+      "effective_from": "2026-01-01",
+      "effective_to": null,
+      "verification_status": "configured"
+    },
+    {
+      "id": "crossref_rest",
+      "domain": "api.crossref.org",
+      "source_tier": "tier_2_peer_reviewed",
+      "jurisdiction": "GLOBAL",
+      "rate_limit_rps": 1.0,
+      "cache_ttl_hours": 168,
+      "effective_from": "2026-01-01",
+      "effective_to": null,
+      "verification_status": "configured"
+    },
+    {
+      "id": "openalex",
+      "domain": "api.openalex.org",
+      "source_tier": "tier_2_peer_reviewed",
+      "jurisdiction": "GLOBAL",
+      "rate_limit_rps": 2.0,
+      "cache_ttl_hours": 168,
+      "effective_from": "2026-01-01",
+      "effective_to": null,
+      "verification_status": "configured"
+    },
+    {
+      "id": "who_fao_jecfa",
+      "domain": "apps.who.int",
+      "source_tier": "tier_1_toxicology",
+      "jurisdiction": "GLOBAL",
+      "rate_limit_rps": 0.5,
+      "cache_ttl_hours": 720,
+      "effective_from": "2023-07-14",
+      "effective_to": null,
+      "verification_status": "configured"
+    },
+    {
+      "id": "efsa_openfoodtox_3",
+      "domain": "efsa.europa.eu",
+      "source_tier": "tier_1_toxicology",
+      "jurisdiction": "EU",
+      "rate_limit_rps": 0.5,
+      "cache_ttl_hours": 720,
+      "effective_from": "2024-01-01",
+      "effective_to": null,
+      "verification_status": "configured"
+    },
+    {
+      "id": "fssai_compendiums",
+      "domain": "fssai.gov.in",
+      "source_tier": "tier_1_regulatory",
+      "jurisdiction": "IN",
+      "rate_limit_rps": 0.5,
+      "cache_ttl_hours": 720,
+      "effective_from": "2020-11-17",
+      "effective_to": null,
+      "verification_status": "configured"
+    },
+    {
+      "id": "codex_gsfa",
+      "domain": "fao.org",
+      "source_tier": "tier_1_regulatory",
+      "jurisdiction": "GLOBAL",
+      "rate_limit_rps": 0.5,
+      "cache_ttl_hours": 720,
+      "effective_from": "2015-01-01",
+      "effective_to": null,
+      "verification_status": "configured"
+    },
+    {
+      "id": "fda_fdc_gras",
+      "domain": "fdc.nal.usda.gov",
+      "source_tier": "tier_1_regulatory",
+      "jurisdiction": "US",
+      "rate_limit_rps": 1.0,
+      "cache_ttl_hours": 720,
+      "effective_from": "2024-01-01",
+      "effective_to": null,
+      "verification_status": "configured"
+    },
+    {
+      "id": "eu_fic",
+      "domain": "eur-lex.europa.eu",
+      "source_tier": "tier_1_regulatory",
+      "jurisdiction": "EU",
+      "rate_limit_rps": 0.5,
+      "cache_ttl_hours": 720,
+      "effective_from": "2011-10-25",
+      "effective_to": null,
+      "verification_status": "configured"
+    },
+    {
+      "id": "pubchem_cas",
+      "domain": "pubchem.ncbi.nlm.nih.gov",
+      "source_tier": "tier_3_registry",
+      "jurisdiction": "GLOBAL",
+      "rate_limit_rps": 2.0,
+      "cache_ttl_hours": 720,
+      "effective_from": "2024-01-01",
+      "effective_to": null,
+      "verification_status": "configured"
+    },
+    {
+      "id": "open_food_facts_v3",
+      "domain": "world.openfoodfacts.org",
+      "source_tier": "tier_3_registry",
+      "jurisdiction": "GLOBAL",
+      "rate_limit_rps": 1.5,
+      "cache_ttl_hours": 168,
+      "effective_from": "2024-01-01",
+      "effective_to": null,
+      "verification_status": "configured"
+    }
+  ]
+}

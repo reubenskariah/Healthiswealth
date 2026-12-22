@@ -1,0 +1,55 @@
+{
+  "schema_version": "1.0.0",
+  "updated_at": "2026-12-22",
+  "official_regulatory": [
+    "fssai.gov.in",
+    "nin.res.in",
+    "icmr.org.in",
+    "who.int",
+    "apps.who.int",
+    "fao.org",
+    "monographs.iarc.who.int",
+    "efsa.europa.eu",
+    "fda.gov",
+    "ecfr.gov",
+    "eur-lex.europa.eu",
+    "fdc.nal.usda.gov"
+  ],
+  "peer_reviewed_apis": [
+    "eutils.ncbi.nlm.nih.gov",
+    "pubmed.ncbi.nlm.nih.gov",
+    "pmc.ncbi.nlm.nih.gov",
+    "europepmc.org",
+    "api.crossref.org",
+    "api.openalex.org",
+    "doi.org"
+  ],
+  "chemical_barcode_registries": [
+    "pubchem.ncbi.nlm.nih.gov",
+    "world.openfoodfacts.org"
+  ],
+  "blocked_domain_substrings": [
+    "researchgate.net",
+    "academia.edu",
+    "biorxiv.org",
+    "medrxiv.org",
+    "arxiv.org",
+    "ssrn.com",
+    "preprints.org",
+    "medium.com",
+    "substack.com",
+    "wordpress.com",
+    "blogspot.com",
+    "healthline.com",
+    "webmd.com",
+    "verywellfit.com",
+    "medicalnewstoday.com",
+    "wikipedia.org",
+    "forbes.com",
+    "timesofindia.indiatimes.com",
+    "ndtv.com",
+    "economictimes.indiatimes.com"
+  ],
+  "peer_reviewed_required_apis": 2,
+  "peer_reviewed_api_names": ["crossref", "pubmed", "openalex"]
+}

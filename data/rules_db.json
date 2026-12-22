@@ -238,6 +238,94 @@
       "note": "EFSA/JECFA ADI 4 mg/kg bw/day. EU requires hyperactivity advisory wording on labels.",
       "source_ids": ["FSSAI-FA-2011", "EFSA-OPENFOODTOX"]
     },
+    "INS 122": {
+      "e_code": "E122",
+      "name": "Carmoisine (Azorubine)",
+      "aliases": ["carmoisine", "azorubine", "ins 122", "e122"],
+      "function": "Synthetic colour",
+      "adi_mg_per_kg_bw": 4.0,
+      "status": "permitted_with_adi",
+      "severity": "caution",
+      "note": "EFSA/JECFA ADI 4 mg/kg bw/day. EU requires hyperactivity advisory wording on labels.",
+      "source_ids": ["FSSAI-FA-2011", "EFSA-OPENFOODTOX"]
+    },
+    "INS 124": {
+      "e_code": "E124",
+      "name": "Ponceau 4R",
+      "aliases": ["ponceau 4r", "cochineal red a", "ins 124", "e124"],
+      "function": "Synthetic colour",
+      "adi_mg_per_kg_bw": 0.7,
+      "status": "permitted_low_adi",
+      "severity": "caution",
+      "note": "Conservative EFSA ADI 0.7 mg/kg bw/day. Common in Indian sweets and beverages.",
+      "source_ids": ["FSSAI-FA-2011", "EFSA-OPENFOODTOX"]
+    },
+    "INS 129": {
+      "e_code": "E129",
+      "name": "Allura Red AC",
+      "aliases": ["allura red", "allura red ac", "fd&c red 40", "red 40", "ins 129", "e129"],
+      "function": "Synthetic colour",
+      "adi_mg_per_kg_bw": 7.0,
+      "status": "permitted_with_adi",
+      "severity": "caution",
+      "note": "EFSA/JECFA ADI 7 mg/kg bw/day.",
+      "source_ids": ["FSSAI-FA-2011", "EFSA-OPENFOODTOX"]
+    },
+    "INS 202": {
+      "e_code": "E202",
+      "name": "Potassium Sorbate",
+      "aliases": ["potassium sorbate", "ins 202", "e202"],
+      "function": "Preservative",
+      "adi_mg_per_kg_bw": 11.0,
+      "status": "permitted_with_adi",
+      "severity": "info",
+      "note": "EFSA group ADI 11 mg/kg bw/day as sorbic acid. Contains minor potassium.",
+      "source_ids": ["FSSAI-FA-2011", "EFSA-OPENFOODTOX"]
+    },
+    "INS 319": {
+      "e_code": "E319",
+      "name": "TBHQ (Tertiary Butylhydroquinone)",
+      "aliases": ["tbhq", "tertiary butylhydroquinone", "ins 319", "e319"],
+      "function": "Synthetic antioxidant",
+      "adi_mg_per_kg_bw": 0.7,
+      "status": "permitted_low_adi",
+      "severity": "caution",
+      "note": "JECFA/EFSA ADI 0.7 mg/kg bw/day. Commonly added to frying oils in packaged snacks.",
+      "source_ids": ["FSSAI-FA-2011", "EFSA-OPENFOODTOX"]
+    },
+    "INS 320": {
+      "e_code": "E320",
+      "name": "BHA (Butylated Hydroxyanisole)",
+      "aliases": ["bha", "butylated hydroxyanisole", "ins 320", "e320"],
+      "function": "Synthetic antioxidant",
+      "adi_mg_per_kg_bw": 1.0,
+      "status": "permitted_low_adi",
+      "severity": "caution",
+      "note": "EFSA ADI 1.0 mg/kg bw/day.",
+      "source_ids": ["FSSAI-FA-2011", "EFSA-OPENFOODTOX"]
+    },
+    "INS 321": {
+      "e_code": "E321",
+      "name": "BHT (Butylated Hydroxytoluene)",
+      "aliases": ["bht", "butylated hydroxytoluene", "ins 321", "e321"],
+      "function": "Synthetic antioxidant",
+      "adi_mg_per_kg_bw": 0.25,
+      "status": "permitted_low_adi",
+      "severity": "caution",
+      "note": "EFSA ADI 0.25 mg/kg bw/day.",
+      "source_ids": ["FSSAI-FA-2011", "EFSA-OPENFOODTOX"]
+    },
+    "INS 954": {
+      "e_code": "E954",
+      "name": "Saccharin",
+      "aliases": ["saccharin", "sodium saccharin", "ins 954", "e954"],
+      "function": "Non-nutritive sweetener",
+      "adi_mg_per_kg_bw": 5.0,
+      "status": "permitted_with_adi",
+      "severity": "info",
+      "note": "Conservative JECFA ADI 5 mg/kg bw/day.",
+      "source_ids": ["FSSAI-SWEETENER-DECL", "EFSA-OPENFOODTOX"]
+    },
     "INS 127": {
       "e_code": "E127",
       "name": "Erythrosine (FD&C Red No. 3)",
@@ -386,6 +474,10 @@
     "fava bean", "fava beans", "faba bean", "faba beans", "vicia faba",
     "broad bean", "broad beans", "fava protein", "faba bean protein",
     "faba bean flour", "fava bean flour", "bakla", "horse bean"
+  ],
+  "vanaspati_aliases": [
+    "vanaspati", "partially hydrogenated vegetable oil", "partially hydrogenated oil",
+    "hydrogenated vegetable fat", "phvo", "dalda", "margarine hydrogenated"
   ],
   "celiac_thresholds": {
     "gluten_free_ppm": 20,
